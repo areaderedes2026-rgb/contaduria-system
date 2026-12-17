@@ -80,7 +80,7 @@ npm run db:status
 3. En la **PC principal** de la oficina: doble clic en **Actualizar Contaduría** (acceso a `infra/scripts/actualizar-contaduria.bat`) o `npm run deploy`
 4. En las PCs de trabajo: cartel “Nueva versión disponible” → Recargar
 
-Si cambia el WiFi o la IP: **Cambiar red** en el servidor (`infra/scripts/cambiar-red.bat`) y en cada puesto `configurar-acceso-cliente.bat`. La URL sigue siendo `https://contaduria.local:3000`.
+Si cambia el WiFi o la IP: **Cambiar red** en el servidor (`infra/scripts/cambiar-red.bat`) y en cada puesto `CONECTAR-PC.bat` (kit del Escritorio). La URL sigue siendo `https://contaduria.local:3000`.
 
 **Nunca desarrollar directamente en producción.**  
 Las PCs de trabajo **no** clonan el repo: solo usan el navegador/PWA contra el servidor.

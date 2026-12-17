@@ -9,6 +9,24 @@ import { BootScreen } from '@/components/app/BootScreen';
 const HYDRATE_FALLBACK_MS = 2000;
 const ME_TIMEOUT_MS = 10_000;
 const RETRY_MS = 2500;
+const OFFICE_HOST = 'contaduria.local';
+
+function isLanHostname(hostname: string): boolean {
+  return /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(hostname);
+}
+
+/** Si abrieron la PWA por IP, pasar al nombre estable (hosts ya apunta bien). */
+function redirectLanIpToOfficeHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const { hostname, port, pathname, search, hash } = window.location;
+  if (hostname === OFFICE_HOST || hostname === 'localhost' || hostname === '127.0.0.1') {
+    return false;
+  }
+  if (!isLanHostname(hostname)) return false;
+  const p = port || '3000';
+  window.location.replace(`https://${OFFICE_HOST}:${p}${pathname}${search}${hash}`);
+  return true;
+}
 
 type GatePhase = 'hydrating' | 'validating' | 'waiting-server' | 'ready';
 
@@ -51,6 +69,21 @@ export function AuthSessionGate({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
   const cancelledRef = useRef(false);
   const validatingRef = useRef(false);
+  const [redirecting, setRedirecting] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    const { hostname } = window.location;
+    return (
+      hostname !== OFFICE_HOST &&
+      hostname !== 'localhost' &&
+      hostname !== '127.0.0.1' &&
+      isLanHostname(hostname)
+    );
+  });
+
+  useEffect(() => {
+    if (redirecting && redirectLanIpToOfficeHost()) return;
+    setRedirecting(false);
+  }, [redirecting]);
 
   useEffect(() => {
     if (hasHydrated) return;
@@ -103,6 +136,7 @@ export function AuthSessionGate({ children }: { children: ReactNode }) {
   }, [setUser]);
 
   useEffect(() => {
+    if (redirecting) return;
     if (!hasHydrated) {
       setPhase('hydrating');
       return;
@@ -115,7 +149,7 @@ export function AuthSessionGate({ children }: { children: ReactNode }) {
       cancelledRef.current = true;
       validatingRef.current = false;
     };
-  }, [hasHydrated, token, attempt, validateSession]);
+  }, [hasHydrated, token, attempt, validateSession, redirecting]);
 
   // Reintento automático mientras el servidor no responde
   useEffect(() => {
@@ -135,11 +169,21 @@ export function AuthSessionGate({ children }: { children: ReactNode }) {
 
   // Sin token: listo apenas hidrata
   useEffect(() => {
+    if (redirecting) return;
     if (hasHydrated && !token) {
       setPhase('ready');
       dismissHtmlSplash();
     }
-  }, [hasHydrated, token]);
+  }, [hasHydrated, token, redirecting]);
+
+  if (redirecting) {
+    return (
+      <BootScreen
+        message="Abriendo la dirección estable…"
+        hint={`https://${OFFICE_HOST}:3000`}
+      />
+    );
+  }
 
   if (phase === 'hydrating') {
     return <BootScreen message="Cargando sesión…" hint="Preparando el sistema" />;
@@ -158,7 +202,7 @@ export function AuthSessionGate({ children }: { children: ReactNode }) {
     return (
       <BootScreen
         message="Conectando con el servidor…"
-        hint="Tras encender la PC, Docker o la API pueden tardar unos segundos. La sesión se mantiene."
+        hint="En esta PC abra Chrome en https://contaduria.local:3000 (no use la IP). Si acaba de encender, espere a Docker y a Iniciar servidor."
         onRetry={() => setAttempt((n) => n + 1)}
         onReload={hardReloadApp}
         retryLabel="Reintentar ahora"

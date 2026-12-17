@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
@@ -25,6 +25,11 @@ import {
 } from '@/utils/format';
 import { ImporteInput } from '@/components/ui/ImporteInput';
 import type { Cuenta, CuentaPadreOption, CuentaTreeNode } from '@/types';
+import {
+  normalizeCodigoCuenta,
+  normalizeCodigoCuentaTyping,
+  resolvePadreDesdeCodigo,
+} from '@/utils/cuentaCodigo';
 
 interface FormState {
   codigo: string;
@@ -34,6 +39,8 @@ interface FormState {
   estado: string;
 }
 
+type FieldId = 'codigo' | 'descripcion' | 'tipo' | 'padre' | 'saldo' | 'estado';
+
 const TIPO_OPTIONS = [
   { value: 'RECURSO', label: 'Recurso' },
   { value: 'GASTO', label: 'Gasto' },
@@ -41,6 +48,9 @@ const TIPO_OPTIONS = [
 ];
 
 const CODIGO_REGEX = /^[0-9]+(\.[0-9]+)*$/;
+const CODIGO_INPUT_ID = 'cuenta-form-codigo';
+const PADRE_SEARCH_ID = 'cuenta-form-padre-search';
+const SALDO_INPUT_ID = 'cuenta-form-saldo';
 
 function emptyForm(): FormState {
   return {
@@ -78,10 +88,19 @@ export function CuentaFormModal({
   const [padre, setPadre] = useState<CuentaPadreOption | null>(null);
   const [formError, setFormError] = useState('');
   const [codigoSugerido, setCodigoSugerido] = useState(false);
+  const [committedCodigo, setCommittedCodigo] = useState('');
+
+  const codigoRef = useRef<HTMLInputElement>(null);
+  const descripcionRef = useRef<HTMLTextAreaElement>(null);
+  const tipoRef = useRef<HTMLSelectElement>(null);
+  const estadoRef = useRef<HTMLSelectElement>(null);
 
   const isEdit = !!editingCuenta;
+  const esCuentaPadre = isEdit && editingCuenta?.es_hoja === false;
   const codigoBloqueado =
-    isEdit && !!editingCuenta && Number(editingCuenta.saldo_afectado) > 0;
+    isEdit &&
+    !!editingCuenta &&
+    (Number(editingCuenta.saldo_afectado) > 0 || esCuentaPadre);
 
   const { data: padres = [], isLoading: loadingPadres } = useQuery({
     queryKey: ['cuentas-padres'],
@@ -93,61 +112,147 @@ export function CuentaFormModal({
     if (!open) return;
 
     if (editingCuenta) {
-      setForm(formFromCuenta(editingCuenta));
+      const nextForm = formFromCuenta(editingCuenta);
+      setForm(nextForm);
+      setCommittedCodigo(nextForm.codigo);
       setPadre(
         editingCuenta.cuenta_padre_id
-          ? (padres.find((p) => p.id === editingCuenta.cuenta_padre_id) ?? null)
-          : null
+          ? (padres.find((p) => p.id === editingCuenta.cuenta_padre_id) ??
+              resolvePadreDesdeCodigo(nextForm.codigo, padres, editingCuenta.id))
+          : resolvePadreDesdeCodigo(nextForm.codigo, padres, editingCuenta.id)
       );
       setCodigoSugerido(false);
     } else {
       setForm(emptyForm());
       setPadre(null);
+      setCommittedCodigo('');
       setCodigoSugerido(false);
     }
     setFormError('');
   }, [open, editingCuenta]);
 
-  // Resolver padre cuando llegan las opciones (edición)
   useEffect(() => {
-    if (!open || !editingCuenta?.cuenta_padre_id || padres.length === 0) return;
-    setPadre(padres.find((p) => p.id === editingCuenta.cuenta_padre_id) ?? null);
-  }, [open, editingCuenta, padres]);
+    if (!open || !committedCodigo) return;
+    setPadre(resolvePadreDesdeCodigo(committedCodigo, padres, editingCuenta?.id));
+  }, [open, padres, committedCodigo, editingCuenta?.id]);
+
+  const commitCodigo = (raw: string) => {
+    const typed = normalizeCodigoCuentaTyping(raw);
+    const committed = normalizeCodigoCuenta(typed);
+    setForm((prev) => ({ ...prev, codigo: committed || typed }));
+    setCommittedCodigo(committed);
+    setCodigoSugerido(false);
+    if (codigoBloqueado) return null;
+    const resolved = resolvePadreDesdeCodigo(committed, padres, editingCuenta?.id);
+    setPadre(resolved);
+    return resolved;
+  };
+
+  const focusField = (id: FieldId | 'submit') => {
+    requestAnimationFrame(() => {
+      if (id === 'codigo') {
+        codigoRef.current?.focus();
+        return;
+      }
+      if (id === 'descripcion') {
+        descripcionRef.current?.focus();
+        return;
+      }
+      if (id === 'tipo') {
+        tipoRef.current?.focus();
+        return;
+      }
+      if (id === 'padre') {
+        document.getElementById(PADRE_SEARCH_ID)?.focus();
+        return;
+      }
+      if (id === 'saldo') {
+        document.getElementById(SALDO_INPUT_ID)?.focus();
+        return;
+      }
+      if (id === 'estado') {
+        estadoRef.current?.focus();
+        return;
+      }
+      document.getElementById('cuenta-form-submit')?.focus();
+    });
+  };
+
+  const goNextFrom = (from: FieldId, padreSet: boolean) => {
+    const order: FieldId[] = ['codigo', 'descripcion', 'tipo', 'padre', 'saldo', 'estado'];
+    const skip = new Set<FieldId>();
+    if (padreSet) skip.add('padre');
+    if (esCuentaPadre) skip.add('saldo');
+    if (!isEdit) skip.add('estado');
+
+    const start = order.indexOf(from);
+    for (let i = start + 1; i < order.length; i++) {
+      if (!skip.has(order[i])) {
+        focusField(order[i]);
+        return;
+      }
+    }
+    focusField('submit');
+  };
+
+  const handleEnter = (from: FieldId, event: KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Enter') return;
+    if (event.nativeEvent.isComposing) return;
+    if (from === 'descripcion' && event.shiftKey) return;
+
+    event.preventDefault();
+
+    const resolved =
+      from === 'codigo' ? commitCodigo((event.target as HTMLInputElement).value) : padre;
+    goNextFrom(from, from === 'codigo' ? !!resolved : !!padre);
+  };
 
   const handlePadreChange = (next: CuentaPadreOption | null) => {
     setPadre(next);
     if (isEdit) return;
 
     const shouldSuggest =
-      !form.codigo.trim() || form.codigo.endsWith('.') || codigoSugerido;
+      !form.codigo.trim() || form.codigo.endsWith('.') || form.codigo.endsWith(' ') || codigoSugerido;
     if (shouldSuggest) {
+      const suggested = next ? `${next.codigo}.` : '';
       setForm((prev) => ({
         ...prev,
-        codigo: next ? `${next.codigo}.` : '',
+        codigo: suggested,
       }));
+      setCommittedCodigo('');
       setCodigoSugerido(!!next);
+      requestAnimationFrame(() => {
+        const el = codigoRef.current;
+        if (!el) return;
+        el.focus();
+        const pos = el.value.length;
+        el.setSelectionRange(pos, pos);
+      });
     }
   };
 
   const saveMutation = useMutation({
     mutationFn: async () => {
       const saldoInicial = parseImporteAR(form.saldo_inicial || '0');
-      const padreId = padre?.id ?? null;
-      const payload = {
-        codigo: form.codigo.trim(),
+      const codigo = normalizeCodigoCuenta(form.codigo);
+      const padreId =
+        resolvePadreDesdeCodigo(codigo, padres, editingCuenta?.id)?.id ?? null;
+      const base = {
+        codigo,
         descripcion: form.descripcion.trim(),
         tipo: form.tipo,
         cuenta_padre_id: padreId,
-        saldo_inicial: Number.isNaN(saldoInicial) ? 0 : saldoInicial,
       };
+      const saldo = Number.isNaN(saldoInicial) ? 0 : saldoInicial;
 
       if (editingCuenta) {
         return updateCuenta(editingCuenta.id, {
-          ...payload,
+          ...base,
           estado: form.estado,
+          ...(esCuentaPadre ? {} : { saldo_inicial: saldo }),
         });
       }
-      return createCuenta(payload);
+      return createCuenta({ ...base, saldo_inicial: saldo });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['cuentas'] });
@@ -163,15 +268,18 @@ export function CuentaFormModal({
     },
   });
 
-  const codigoValido = CODIGO_REGEX.test(form.codigo.trim());
+  const codigoNormalizado = normalizeCodigoCuenta(form.codigo);
+  const codigoValido = CODIGO_REGEX.test(codigoNormalizado);
+  const padreEfectivo =
+    resolvePadreDesdeCodigo(codigoNormalizado, padres, editingCuenta?.id) ?? padre;
   const jerarquiaValida =
-    !padre ||
-    (form.codigo.trim().startsWith(`${padre.codigo}.`) &&
-      form.codigo.trim() !== padre.codigo);
+    !padreEfectivo ||
+    (codigoNormalizado.startsWith(`${padreEfectivo.codigo}.`) &&
+      codigoNormalizado !== padreEfectivo.codigo);
 
   const saldoNumero = parseImporteAR(form.saldo_inicial || '0');
   const canSubmit =
-    form.codigo.trim().length > 0 &&
+    codigoNormalizado.length > 0 &&
     codigoValido &&
     jerarquiaValida &&
     form.descripcion.trim().length > 0 &&
@@ -180,12 +288,12 @@ export function CuentaFormModal({
     saldoNumero >= 0;
 
   const validate = (): string | null => {
-    if (!form.codigo.trim()) return 'Indique el código de la cuenta';
+    if (!codigoNormalizado) return 'Indique el código de la cuenta';
     if (!codigoValido) {
-      return 'El código debe ser numérico con segmentos separados por punto (ej: 1.1.01)';
+      return 'El código debe ser numérico. Separe con punto o espacio (ej: 1.1.01 o 1 1 01)';
     }
     if (!jerarquiaValida) {
-      return `El código debe continuar la jerarquía del padre (${padre!.codigo}.*)`;
+      return `El código debe continuar la jerarquía del padre (${padreEfectivo!.codigo}.*)`;
     }
     if (!form.descripcion.trim()) return 'Indique la descripción';
     if (Number.isNaN(saldoNumero) || saldoNumero < 0) {
@@ -196,6 +304,7 @@ export function CuentaFormModal({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    commitCodigo(form.codigo);
     const error = validate();
     if (error) {
       setFormError(error);
@@ -205,20 +314,30 @@ export function CuentaFormModal({
     saveMutation.mutate();
   };
 
-  const previewCodigo = form.codigo.trim() || '—';
-  const nivel = form.codigo.trim() ? form.codigo.trim().split('.').length : 0;
-
+  const previewCodigo = (form.codigo.trim() ? normalizeCodigoCuentaTyping(form.codigo) : '') || '—';
+  const nivel = codigoNormalizado ? codigoNormalizado.split('.').length : 0;
   const fields: SpreadsheetField[] = [
       {
         label: 'Código',
         children: (
           <input
+            id={CODIGO_INPUT_ID}
+            ref={codigoRef}
             value={form.codigo}
+            autoComplete="off"
+            autoFocus={!isEdit}
             onChange={(e) => {
               setCodigoSugerido(false);
-              setForm({ ...form, codigo: e.target.value.replace(/\s/g, '') });
+              setForm({
+                ...form,
+                codigo: normalizeCodigoCuentaTyping(e.target.value),
+              });
             }}
-            placeholder={padre ? `${padre.codigo}.…` : 'Ej: 1.1.01'}
+            onBlur={(e) => {
+              commitCodigo(e.target.value);
+            }}
+            onKeyDown={(e) => handleEnter('codigo', e)}
+            placeholder={padre ? `${padre.codigo}.…` : 'Ej: 1 1 01 o 1.1.01'}
             disabled={codigoBloqueado}
             required
             className={`${cellInput} font-mono text-base font-semibold tracking-tight`}
@@ -230,8 +349,10 @@ export function CuentaFormModal({
         alignTop: true,
         children: (
           <textarea
+            ref={descripcionRef}
             value={form.descripcion}
             onChange={(e) => setForm({ ...form, descripcion: e.target.value })}
+            onKeyDown={(e) => handleEnter('descripcion', e)}
             rows={2}
             required
             placeholder="Nombre de la cuenta presupuestaria"
@@ -243,8 +364,10 @@ export function CuentaFormModal({
         label: 'Tipo',
         children: (
           <select
+            ref={tipoRef}
             value={form.tipo}
             onChange={(e) => setForm({ ...form, tipo: e.target.value })}
+            onKeyDown={(e) => handleEnter('tipo', e)}
             required
             className={cellSelect}
           >
@@ -268,16 +391,31 @@ export function CuentaFormModal({
               loading={loadingPadres}
               excludeId={editingCuenta?.id}
               variant="cell"
+              searchInputId={PADRE_SEARCH_ID}
+              onAdvance={() => {
+                if (!normalizeCodigoCuenta(form.codigo) || form.codigo.endsWith('.')) {
+                  focusField('codigo');
+                  return;
+                }
+                goNextFrom('padre', !!padre);
+              }}
             />
           </div>
         ),
       },
       {
         label: 'Saldo inicial',
-        children: (
+        children: esCuentaPadre ? (
+          <p className="px-2 py-2 text-sm text-slate-600">
+            {formatCurrency(Number(editingCuenta?.saldo_inicial) || 0)} — se calcula con las
+            subcuentas
+          </p>
+        ) : (
           <ImporteInput
+            id={SALDO_INPUT_ID}
             value={form.saldo_inicial}
             onChange={(saldo_inicial) => setForm({ ...form, saldo_inicial })}
+            onKeyDown={(e) => handleEnter('saldo', e)}
             placeholder="0,00"
             className={`${cellInput} text-base font-semibold`}
           />
@@ -288,8 +426,10 @@ export function CuentaFormModal({
         hidden: !isEdit,
         children: (
           <select
+            ref={estadoRef}
             value={form.estado}
             onChange={(e) => setForm({ ...form, estado: e.target.value })}
+            onKeyDown={(e) => handleEnter('estado', e)}
             className={cellSelect}
           >
             <option value="ACTIVA">Activa</option>
@@ -338,19 +478,28 @@ export function CuentaFormModal({
 
         <SpreadsheetFormFooter
           info={
-            <span className="text-slate-500">
-              {padre
-                ? `El código debe empezar con ${padre.codigo}. · Disponible estimado ${formatCurrency(
-                    Number.isNaN(saldoNumero) ? 0 : saldoNumero
-                  )}`
-                : 'Cuenta de nivel raíz. El disponible = inicial − afectado.'}
-            </span>
+            esCuentaPadre ? (
+              <span className="text-slate-500">
+                Cuenta padre: el importe es la suma de las hijas. Las afectaciones solo se hacen
+                en cuentas finales.
+              </span>
+            ) : padre ? (
+              <span className="text-slate-500">
+                El código debe empezar con {padre.codigo}. Punto o espacio. · Este importe vale
+                mientras no tenga subcuentas.
+              </span>
+            ) : undefined
           }
         >
           <Button type="button" variant="secondary" onClick={onClose}>
             Cancelar
           </Button>
-          <Button type="submit" loading={saveMutation.isPending} disabled={!canSubmit}>
+          <Button
+            id="cuenta-form-submit"
+            type="submit"
+            loading={saveMutation.isPending}
+            disabled={!canSubmit}
+          >
             {isEdit ? 'Guardar cambios' : 'Crear cuenta'}
           </Button>
         </SpreadsheetFormFooter>

@@ -17,12 +17,14 @@ import type { CuentaDisponible, CuentaTreeNode } from '@/types';
 function flattenCuentas(nodes: CuentaTreeNode[]): CuentaDisponible[] {
   const out: CuentaDisponible[] = [];
   const walk = (n: CuentaTreeNode) => {
-    out.push({
-      id: n.id,
-      codigo: n.codigo,
-      descripcion: n.descripcion,
-      saldo_disponible: n.saldo_disponible,
-    });
+    if (!n.hijos?.length) {
+      out.push({
+        id: n.id,
+        codigo: n.codigo,
+        descripcion: n.descripcion,
+        saldo_disponible: n.saldo_disponible,
+      });
+    }
     n.hijos?.forEach(walk);
   };
   nodes.forEach(walk);

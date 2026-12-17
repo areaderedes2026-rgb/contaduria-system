@@ -28,7 +28,8 @@ export async function getDashboardStats() {
       `SELECT COUNT(*)::text AS total FROM libramientos l
        INNER JOIN expedientes e ON e.id = l.expediente_id
        WHERE l.deleted_at IS NULL AND l.anulado = false AND l.pagado = false
-         AND e.deleted_at IS NULL AND e.anulado = false AND e.estado = 'LIBRADO'
+         AND e.deleted_at IS NULL AND e.anulado = false
+         AND e.estado IN ('AFECTADO', 'LIBRADO', 'PAGADO')
          AND COALESCE(e.circuito, 'NORMAL') = 'NORMAL'`
     ),
   ]);

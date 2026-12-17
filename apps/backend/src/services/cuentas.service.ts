@@ -8,9 +8,22 @@ import {
   getNivelFromCodigo,
   isValidCodigoFormat,
   isValidCodigoHierarchy,
+  normalizeCodigoCuenta,
   calcularSaldoDisponible,
+  applySaldoAgregado,
 } from '../utils/cuenta.utils.js';
 import type { Cuenta, CuentaTreeNode } from '../entities/index.js';
+
+async function overlaySaldos<T extends Cuenta>(cuentas: T[]): Promise<T[]> {
+  if (cuentas.length === 0) return cuentas;
+  const map = await cuentasRepo.getSaldosAgregadosMap();
+  return cuentas.map((cuenta) => applySaldoAgregado(cuenta, map));
+}
+
+async function overlaySaldo(cuenta: Cuenta): Promise<Cuenta> {
+  const [result] = await overlaySaldos([cuenta]);
+  return result;
+}
 
 const createCuentaSchema = z.object({
   codigo: z.string().min(1).max(50),
@@ -70,16 +83,24 @@ export async function listCuentas(params: {
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
 }) {
-  return cuentasRepo.findAll({
+  const searchLooksLikeCodigo =
+    !!params.search && /^[\d.\s]+$/.test(params.search.trim());
+  const result = await cuentasRepo.findAll({
     page: params.page ?? 1,
     limit: Math.min(params.limit ?? 15, 100),
-    search: params.search,
-    codigoExacto: params.codigoExacto,
+    search: searchLooksLikeCodigo ? normalizeCodigoCuenta(params.search!) : params.search,
+    codigoExacto: params.codigoExacto
+      ? normalizeCodigoCuenta(params.codigoExacto)
+      : params.codigoExacto,
     tipo: params.tipo,
     estado: params.estado,
     sortBy: params.sortBy ?? 'codigo',
     sortOrder: params.sortOrder ?? 'asc',
   });
+  return {
+    ...result,
+    data: await overlaySaldos(result.data),
+  };
 }
 
 export async function getCuenta(id: number) {
@@ -87,7 +108,7 @@ export async function getCuenta(id: number) {
   if (!cuenta) {
     throw new AppError(404, 'Cuenta no encontrada', 'CUENTA_NOT_FOUND');
   }
-  return cuenta;
+  return overlaySaldo(cuenta);
 }
 
 export function buildTree(cuentas: Cuenta[]): CuentaTreeNode[] {
@@ -111,10 +132,12 @@ export function buildTree(cuentas: Cuenta[]): CuentaTreeNode[] {
 }
 
 export async function getArbol(filters?: { tipo?: string; estado?: string }) {
-  const cuentas = await cuentasRepo.findAllForExport({
-    tipo: filters?.tipo,
-    estado: filters?.estado,
-  });
+  const cuentas = await overlaySaldos(
+    await cuentasRepo.findAllForExport({
+      tipo: filters?.tipo,
+      estado: filters?.estado,
+    })
+  );
   return buildTree(cuentas);
 }
 
@@ -135,12 +158,15 @@ export async function createCuenta(
   actorId: number,
   ip?: string
 ) {
-  const parsed = createCuentaSchema.parse(data);
+  const parsed = createCuentaSchema.parse({
+    ...data,
+    codigo: normalizeCodigoCuenta(data.codigo),
+  });
 
   if (!isValidCodigoFormat(parsed.codigo)) {
     throw new AppError(
       400,
-      'Formato de código inválido. Use segmentos numéricos separados por punto (ej: 1.1.01.12)',
+      'Formato de código inválido. Use segmentos numéricos separados por punto o espacio (ej: 1.1.01 o 1 1 01)',
       'INVALID_CODE_FORMAT'
     );
   }
@@ -150,6 +176,27 @@ export async function createCuenta(
   }
 
   const padre = await validatePadre(parsed.cuenta_padre_id ?? null, parsed.codigo);
+  let hijosPadreAntes = 0;
+  if (padre) {
+    hijosPadreAntes = await cuentasRepo.countChildren(padre.id);
+    if (hijosPadreAntes === 0 && padre.saldo_afectado > 0.001) {
+      throw new AppError(
+        400,
+        `No se pueden crear subcuentas en ${padre.codigo}: ya tiene afectaciones. Las imputaciones solo van en cuentas finales (sin hijas).`,
+        'PARENT_HAS_AFFECTED_BALANCE'
+      );
+    }
+    const { getFondoARendirCuenta } = await import('./configuracion.service.js');
+    const fondo = await getFondoARendirCuenta();
+    if (fondo && fondo.id === padre.id) {
+      throw new AppError(
+        400,
+        'No se pueden crear subcuentas en la cuenta configurada como Fondo a rendir',
+        'FONDO_A_RENDIR_CUENTA'
+      );
+    }
+  }
+
   const nivel = getNivelFromCodigo(parsed.codigo);
 
   if (padre && nivel !== padre.nivel + 1) {
@@ -179,6 +226,20 @@ export async function createCuenta(
     saldo_inicial: parsed.saldo_inicial,
   });
 
+  if (padre && hijosPadreAntes === 0 && padre.saldo_inicial > 0.001) {
+    await cuentasRepo.update(padre.id, { saldo_inicial: 0 });
+    await cuentasRepo.insertHistorial({
+      cuenta_id: padre.id,
+      accion: 'MODIFICACION',
+      campo: 'saldo_inicial',
+      valor_anterior: padre.saldo_inicial.toFixed(2),
+      valor_nuevo: '0.00',
+      observacion:
+        'El importe de la cuenta padre pasa a calcularse como suma de las hijas',
+      usuario_id: actorId,
+    });
+  }
+
   await cuentasRepo.insertHistorial({
     cuenta_id: cuenta.id,
     accion: 'ALTA',
@@ -195,7 +256,7 @@ export async function createCuenta(
     ip,
   });
 
-  return cuenta;
+  return overlaySaldo(cuenta);
 }
 
 export async function updateCuenta(
@@ -204,7 +265,10 @@ export async function updateCuenta(
   actorId: number,
   ip?: string
 ) {
-  const parsed = updateCuentaSchema.parse(data);
+  const parsed = updateCuentaSchema.parse({
+    ...data,
+    codigo: data.codigo !== undefined ? normalizeCodigoCuenta(data.codigo) : data.codigo,
+  });
 
   const existing = await cuentasRepo.findById(id);
   if (!existing) {
@@ -212,13 +276,21 @@ export async function updateCuenta(
   }
 
   const newCodigo = parsed.codigo ?? existing.codigo;
+  const tieneHijos = await cuentasRepo.hasChildren(id);
   const newSaldoInicial = parsed.saldo_inicial ?? existing.saldo_inicial;
   const newPadreId = parsed.cuenta_padre_id !== undefined
     ? parsed.cuenta_padre_id
     : existing.cuenta_padre_id;
 
+  if (parsed.saldo_inicial !== undefined && tieneHijos) {
+    throw new AppError(
+      400,
+      'El importe de una cuenta con subcuentas se calcula automáticamente. Ajuste el saldo en las cuentas hijas.',
+      'PARENT_SALDO_DERIVED'
+    );
+  }
+
   if (parsed.codigo && parsed.codigo !== existing.codigo) {
-    const tieneHijos = await cuentasRepo.hasChildren(id);
     if (tieneHijos) {
       throw new AppError(
         400,
@@ -227,7 +299,11 @@ export async function updateCuenta(
       );
     }
     if (!isValidCodigoFormat(newCodigo)) {
-      throw new AppError(400, 'Formato de código inválido', 'INVALID_CODE_FORMAT');
+      throw new AppError(
+        400,
+        'Formato de código inválido. Use punto o espacio (ej: 1.1.01 o 1 1 01)',
+        'INVALID_CODE_FORMAT'
+      );
     }
     if (await cuentasRepo.codigoExists(newCodigo, id)) {
       throw new AppError(409, 'El código de cuenta ya existe', 'CODE_EXISTS');
@@ -243,12 +319,15 @@ export async function updateCuenta(
 
   validateSaldoNoNegativo(newSaldoInicial, existing.saldo_afectado);
 
-  if (parsed.estado === 'INACTIVA' && existing.saldo_afectado > 0) {
-    throw new AppError(
-      400,
-      'No se puede inactivar una cuenta con saldo afectado',
-      'HAS_AFFECTED_BALANCE'
-    );
+  if (parsed.estado === 'INACTIVA') {
+    const vista = await overlaySaldo(existing);
+    if (vista.saldo_afectado > 0) {
+      throw new AppError(
+        400,
+        'No se puede desactivar: tiene saldo afectado (propio o de subcuentas). Regularice esas imputaciones primero.',
+        'HAS_AFFECTED_BALANCE'
+      );
+    }
   }
 
   if (parsed.estado === 'INACTIVA') {
@@ -257,7 +336,7 @@ export async function updateCuenta(
     if (fondo && fondo.id === id) {
       throw new AppError(
         400,
-        'No se puede inactivar la cuenta configurada como Fondo a rendir',
+        'No se puede desactivar: está configurada como cuenta de Fondo a rendir. Cambie esa configuración en Cargos a rendir.',
         'FONDO_A_RENDIR_CUENTA'
       );
     }
@@ -319,7 +398,7 @@ export async function updateCuenta(
     ip,
   });
 
-  return cuenta;
+  return cuenta ? overlaySaldo(cuenta) : cuenta;
 }
 
 const ajusteSaldoSchema = z.object({
@@ -337,6 +416,14 @@ export async function ajustarSaldo(
   const existing = await cuentasRepo.findById(id);
   if (!existing) {
     throw new AppError(404, 'Cuenta no encontrada', 'CUENTA_NOT_FOUND');
+  }
+
+  if (await cuentasRepo.hasChildren(id)) {
+    throw new AppError(
+      400,
+      'El importe de una cuenta con subcuentas se calcula automáticamente. Ajuste el saldo en las cuentas hijas.',
+      'PARENT_SALDO_DERIVED'
+    );
   }
 
   validateSaldoNoNegativo(parsed.saldo_inicial, existing.saldo_afectado);
@@ -372,7 +459,7 @@ export async function ajustarSaldo(
     ip,
   });
 
-  return cuenta;
+  return cuenta ? overlaySaldo(cuenta) : cuenta;
 }
 
 export async function getHistorial(cuentaId: number) {
@@ -382,7 +469,7 @@ export async function getHistorial(cuentaId: number) {
 
 export async function getHijos(cuentaId: number) {
   await getCuenta(cuentaId);
-  return cuentasRepo.findChildren(cuentaId);
+  return overlaySaldos(await cuentasRepo.findChildren(cuentaId));
 }
 
 export async function getAfectaciones(cuentaId: number) {
@@ -401,10 +488,22 @@ export async function deleteCuenta(id: number, actorId: number, ip?: string) {
     throw new AppError(404, 'Cuenta no encontrada', 'CUENTA_NOT_FOUND');
   }
 
+  {
+    const { getFondoARendirCuenta } = await import('./configuracion.service.js');
+    const fondo = await getFondoARendirCuenta();
+    if (fondo && fondo.id === id) {
+      throw new AppError(
+        400,
+        'No se puede eliminar: está configurada como cuenta de Fondo a rendir. Cambie esa configuración en Cargos a rendir.',
+        'FONDO_A_RENDIR_CUENTA'
+      );
+    }
+  }
+
   if (await cuentasRepo.hasChildren(id)) {
     throw new AppError(
       400,
-      'No se puede eliminar una cuenta con subcuentas asociadas',
+      'No se puede eliminar: tiene subcuentas asociadas. Elimine o mueva primero las subcuentas.',
       'HAS_CHILDREN'
     );
   }
@@ -412,21 +511,9 @@ export async function deleteCuenta(id: number, actorId: number, ip?: string) {
   if (existing.saldo_afectado > 0) {
     throw new AppError(
       400,
-      'No se puede eliminar una cuenta con saldo afectado',
+      'No se puede eliminar: tiene saldo afectado por imputaciones. Regularice o anule esas afectaciones primero.',
       'HAS_AFFECTED_BALANCE'
     );
-  }
-
-  {
-    const { getFondoARendirCuenta } = await import('./configuracion.service.js');
-    const fondo = await getFondoARendirCuenta();
-    if (fondo && fondo.id === id) {
-      throw new AppError(
-        400,
-        'No se puede eliminar la cuenta configurada como Fondo a rendir',
-        'FONDO_A_RENDIR_CUENTA'
-      );
-    }
   }
 
   await cuentasRepo.softDelete(id);
@@ -453,7 +540,7 @@ export async function exportCuentas(filters: {
   tipo?: string;
   estado?: string;
 }) {
-  return cuentasRepo.findAllForExport(filters);
+  return overlaySaldos(await cuentasRepo.findAllForExport(filters));
 }
 
 export function cuentasToCsv(cuentas: Cuenta[]): string {
@@ -466,6 +553,7 @@ export function cuentasToCsv(cuentas: Cuenta[]): string {
     'Saldo Inicial',
     'Saldo Afectado',
     'Saldo Disponible',
+    'Es hoja',
     'Estado',
   ];
 
@@ -478,6 +566,7 @@ export function cuentasToCsv(cuentas: Cuenta[]): string {
     c.saldo_inicial.toFixed(2),
     c.saldo_afectado.toFixed(2),
     c.saldo_disponible.toFixed(2),
+    c.es_hoja ? 'SI' : 'NO',
     c.estado,
   ]);
 

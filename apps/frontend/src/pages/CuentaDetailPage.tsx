@@ -19,6 +19,8 @@ import {
   ajustarSaldoCuenta,
   deleteCuenta,
 } from '@/services/cuentas.service';
+import { getFondoARendirConfig } from '@/services/configuracion.service';
+import { CuentaBajaModal } from '@/components/cuentas/CuentaBajaModal';
 import { CuentaPadreCombobox } from '@/components/cuentas/CuentaPadreCombobox';
 import {
   SpreadsheetShell,
@@ -44,9 +46,16 @@ import {
 } from '@/utils/format';
 import { ImporteInput } from '@/components/ui/ImporteInput';
 import { getPlanCuentasListPath } from '@/utils/planCuentasListState';
+import { normalizeCodigoCuenta, normalizeCodigoCuentaTyping } from '@/utils/cuentaCodigo';
 import { buildReturnState } from '@/utils/navigationReturn';
 import { DetailBackNav } from '@/components/layout/DetailBackNav';
 import { ApiClientError } from '@/services/api';
+import { HistorialFiltersBar } from '@/components/historial/HistorialFiltersBar';
+import {
+  EMPTY_HISTORIAL_FILTERS,
+  filterHistorial,
+  type HistorialFilterState,
+} from '@/utils/historialFilters';
 import type {
   Cuenta,
   CuentaAfectacionVinculo,
@@ -137,11 +146,14 @@ export function CuentaDetailPage() {
 
   const [tab, setTab] = useState<TabId>(() => parseTab(searchParams.get('tab')));
   const [deleteModal, setDeleteModal] = useState(false);
+  const [bajaError, setBajaError] = useState('');
   const [ajusteModal, setAjusteModal] = useState(false);
   const [leaveModal, setLeaveModal] = useState(false);
   const [formError, setFormError] = useState('');
   const [ajusteSaldo, setAjusteSaldo] = useState('');
   const [ajusteMotivo, setAjusteMotivo] = useState('');
+  const [historialFilters, setHistorialFilters] =
+    useState<HistorialFilterState>(EMPTY_HISTORIAL_FILTERS);
 
   const [draft, setDraft] = useState<DraftState | null>(null);
   const [editingFields, setEditingFields] = useState<Set<EditableField>>(new Set());
@@ -185,6 +197,11 @@ export function CuentaDetailPage() {
     enabled: !isNaN(cuentaId),
   });
 
+  const historialFiltrado = useMemo(
+    () => filterHistorial(historial ?? [], historialFilters),
+    [historial, historialFilters]
+  );
+
   const { data: hijos } = useQuery({
     queryKey: ['cuenta-hijos', cuentaId],
     queryFn: () => getCuentaHijos(cuentaId),
@@ -203,6 +220,12 @@ export function CuentaDetailPage() {
     enabled: !isNaN(cuentaId),
   });
 
+  const { data: fondoConfig } = useQuery({
+    queryKey: ['config-fondo-a-rendir'],
+    queryFn: getFondoARendirConfig,
+    enabled: canWrite && !isNaN(cuentaId),
+  });
+
   useEffect(() => {
     if (!cuenta) return;
     const key = `${cuenta.id}-${cuenta.updated_at}`;
@@ -217,7 +240,7 @@ export function CuentaDetailPage() {
     if (!cuenta || !draft) return false;
     const padreId = draft.padre?.id ?? null;
     return (
-      draft.codigo.trim() !== cuenta.codigo ||
+      normalizeCodigoCuenta(draft.codigo) !== cuenta.codigo ||
       draft.descripcion.trim() !== cuenta.descripcion ||
       draft.tipo !== cuenta.tipo ||
       draft.estado !== cuenta.estado ||
@@ -258,7 +281,7 @@ export function CuentaDetailPage() {
     mutationFn: () => {
       if (!draft) throw new Error('Sin datos');
       return updateCuenta(cuentaId, {
-        codigo: draft.codigo.trim(),
+        codigo: normalizeCodigoCuenta(draft.codigo),
         descripcion: draft.descripcion.trim(),
         tipo: draft.tipo,
         estado: draft.estado,
@@ -296,10 +319,25 @@ export function CuentaDetailPage() {
     mutationFn: () => deleteCuenta(cuentaId),
     onSuccess: () => {
       invalidate();
+      setDeleteModal(false);
+      setBajaError('');
       navigate('/plan-cuentas');
     },
     onError: (err) =>
-      setFormError(err instanceof ApiClientError ? err.message : 'Error al eliminar'),
+      setBajaError(err instanceof ApiClientError ? err.message : 'No se pudo eliminar la cuenta'),
+  });
+
+  const deactivateMutation = useMutation({
+    mutationFn: () => updateCuenta(cuentaId, { estado: 'INACTIVA' }),
+    onSuccess: () => {
+      setDeleteModal(false);
+      setBajaError('');
+      setFormError('');
+      setBaselineKey('');
+      invalidate();
+    },
+    onError: (err) =>
+      setBajaError(err instanceof ApiClientError ? err.message : 'No se pudo desactivar la cuenta'),
   });
 
   const discardChanges = () => {
@@ -664,7 +702,10 @@ export function CuentaDetailPage() {
           <input
             value={draft.codigo}
             onChange={(e) =>
-              setDraft({ ...draft, codigo: e.target.value.replace(/\s/g, '') })
+              setDraft({
+                ...draft,
+                codigo: normalizeCodigoCuentaTyping(e.target.value),
+              })
             }
             className={`${cellInput} font-mono text-base font-semibold`}
           />
@@ -738,19 +779,23 @@ export function CuentaDetailPage() {
           <span className="text-base font-semibold tabular-nums text-primary-800">
             {formatCurrency(cuenta.saldo_inicial)}
           </span>
-          {canWrite && (
-            <button
-              type="button"
-              onClick={() => {
-                setAjusteSaldo(toImporteInput(Number(cuenta.saldo_inicial)));
-                setAjusteMotivo('');
-                setFormError('');
-                setAjusteModal(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Wallet size={13} /> Ajustar saldo
-            </button>
+          {cuenta.es_hoja === false ? (
+            <span className="text-xs text-slate-500">Suma de las subcuentas</span>
+          ) : (
+            canWrite && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAjusteSaldo(toImporteInput(Number(cuenta.saldo_inicial)));
+                  setAjusteMotivo('');
+                  setFormError('');
+                  setAjusteModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Wallet size={13} /> Ajustar saldo
+              </button>
+            )
           )}
         </div>
       ),
@@ -847,6 +892,7 @@ export function CuentaDetailPage() {
                 size="sm"
                 onClick={() => {
                   setFormError('');
+                  setBajaError('');
                   setDeleteModal(true);
                 }}
               >
@@ -958,13 +1004,25 @@ export function CuentaDetailPage() {
         )}
 
         {tab === 'historial' && (
-          <SpreadsheetGrid
-            columns={historialColumns}
-            data={historial ?? []}
-            rowKey={(h) => h.id}
-            showRowNumbers
-            emptyMessage="Sin historial registrado"
-          />
+          <>
+            <HistorialFiltersBar
+              items={historial ?? []}
+              filters={historialFilters}
+              onChange={setHistorialFilters}
+              visibleCount={historialFiltrado.length}
+            />
+            <SpreadsheetGrid
+              columns={historialColumns}
+              data={historialFiltrado}
+              rowKey={(h) => h.id}
+              showRowNumbers
+              emptyMessage={
+                historial?.length
+                  ? 'Ningún registro coincide con el filtro'
+                  : 'Sin historial registrado'
+              }
+            />
+          </>
         )}
       </SpreadsheetShell>
 
@@ -1035,29 +1093,20 @@ export function CuentaDetailPage() {
         </div>
       </Modal>
 
-      <Modal open={deleteModal} onClose={() => setDeleteModal(false)} title="Eliminar cuenta" size="sm">
-        {formError && (
-          <div className="mb-4">
-            <Alert type="error">{formError}</Alert>
-          </div>
-        )}
-        <p className="mb-6 text-sm text-slate-600">
-          ¿Eliminar la cuenta <strong className="font-mono">{cuenta.codigo}</strong>? Solo es
-          posible si no tiene subcuentas ni saldo afectado.
-        </p>
-        <div className="flex justify-end gap-2">
-          <Button variant="secondary" onClick={() => setDeleteModal(false)}>
-            Cancelar
-          </Button>
-          <Button
-            variant="danger"
-            loading={deleteMutation.isPending}
-            onClick={() => deleteMutation.mutate()}
-          >
-            Eliminar
-          </Button>
-        </div>
-      </Modal>
+      <CuentaBajaModal
+        open={deleteModal}
+        cuenta={cuenta}
+        fondoCuentaId={fondoConfig?.cuenta_id}
+        onClose={() => {
+          setDeleteModal(false);
+          setBajaError('');
+        }}
+        onDelete={() => deleteMutation.mutate()}
+        onDeactivate={() => deactivateMutation.mutate()}
+        deleting={deleteMutation.isPending}
+        deactivating={deactivateMutation.isPending}
+        error={bajaError}
+      />
     </div>
   );
 }

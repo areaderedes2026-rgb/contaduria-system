@@ -58,21 +58,28 @@ Orden de pago vinculada a una afectación activa. Define beneficiario, importe, 
 
 | Campo | Descripción |
 |-------|-------------|
-| código | Jerárquico, ej: `1.1.01.12.10.11` |
+| código | Jerárquico, ej: `1.1.01.12.10.11` (al cargar se puede usar espacio: `1 1 01` = `1.1.01`) |
 | descripción | Nombre de la cuenta |
 | tipo | RECURSO, GASTO, PATRIMONIAL |
-| saldo_inicial | Presupuesto asignado |
-| saldo_afectado | Reservado por afectaciones (Etapa 4) |
-| saldo_disponible | Calculado: inicial − afectado |
+| saldo_inicial | Presupuesto propio (solo cuentas hoja). En padres: suma de las hijas |
+| saldo_afectado | Reservado por afectaciones/anticipos en hojas; en padres: suma de hijas |
+| saldo_disponible | Calculado: inicial − afectado (en padres, de la suma) |
+| es_hoja | Sin subcuentas: única imputable |
 | estado | ACTIVA / INACTIVA |
 
 ### Reglas implementadas
 
+- El importe de una cuenta padre es siempre la suma recursiva de sus hijas
+- Afectaciones y anticipos solo imputan cuentas hoja (sin subcuentas)
+- No crear hijas en una cuenta que ya tiene saldo afectado
+- Al crear la primera hija, el saldo propio del padre pasa a 0 (queda como suma)
+- No ajustar saldo inicial en cuentas padre; se ajusta en las hojas
+- Totales de presupuesto/consultas/reportes suman solo hojas (sin doble conteo)
 - No permitir saldo disponible negativo (CHECK en BD + validación en servicio)
 - Jerarquía: el código hijo debe extender al código padre
 - Soft delete: no eliminar físicamente
 - No eliminar cuentas con subcuentas o saldo afectado
-- No inactivar cuentas con saldo afectado
+- No inactivar cuentas con saldo afectado (propio o de subcuentas)
 - Toda operación auditada en tabla `auditoria`
 
 ### Permisos

@@ -35,7 +35,7 @@ function mapTransactionError(error: unknown): never {
       LIBRAMIENTO_ANNULLED: [400, 'El libramiento está anulado', 'LIBRAMIENTO_ANNULLED'],
       ALREADY_PAID: [400, 'El libramiento ya fue pagado', 'ALREADY_PAID'],
       EXPEDIENTE_NOT_FOUND: [404, 'Expediente no encontrado', 'EXPEDIENTE_NOT_FOUND'],
-      INVALID_EXPEDIENTE_STATE: [400, 'El expediente debe estar en estado Librado', 'INVALID_EXPEDIENTE_STATE'],
+      INVALID_EXPEDIENTE_STATE: [400, 'El expediente no admite registrar este pago', 'INVALID_EXPEDIENTE_STATE'],
       MONTO_MISMATCH: [400, 'El monto debe coincidir con el neto del libramiento', 'MONTO_MISMATCH'],
       MONTO_INVALID: [400, 'El monto del pago debe ser mayor a cero', 'MONTO_INVALID'],
       MONTO_EXCEEDS_SALDO: [

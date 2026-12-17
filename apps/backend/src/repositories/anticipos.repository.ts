@@ -227,14 +227,20 @@ async function applyCuentaSaldo(
       saldo_afectado: string;
       estado: string;
       deleted_at: Date | null;
+      tiene_hijos: boolean;
     }>(
-      `SELECT saldo_inicial::text, saldo_afectado::text, estado, deleted_at
+      `SELECT saldo_inicial::text, saldo_afectado::text, estado, deleted_at,
+              EXISTS (
+                SELECT 1 FROM cuentas h
+                WHERE h.cuenta_padre_id = cuentas.id AND h.deleted_at IS NULL
+              ) AS tiene_hijos
        FROM cuentas WHERE id = $1 FOR UPDATE`,
       [cuentaId]
     );
     const cuenta = cuentaResult.rows[0];
     if (!cuenta || cuenta.deleted_at) throw new Error(`CUENTA_NOT_FOUND:${cuentaId}`);
     if (cuenta.estado !== 'ACTIVA') throw new Error(`CUENTA_INACTIVE:${cuentaId}`);
+    if (cuenta.tiene_hijos) throw new Error(`CUENTA_NO_IMPUTABLE:${cuentaId}`);
     const disponible = parseFloat(cuenta.saldo_inicial) - parseFloat(cuenta.saldo_afectado);
     if (disponible < total - 0.001) {
       throw new Error(`INSUFFICIENT_BALANCE:${cuentaId}:${disponible}:${total}`);

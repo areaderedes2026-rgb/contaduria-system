@@ -537,13 +537,20 @@ export async function updateFondoARendirConfig(cuentaId: number | null): Promise
     return { cuenta_id: null, cuenta: null };
   }
 
-  const { findById } = await import('../repositories/cuentas.repository.js');
+  const { findById, hasChildren } = await import('../repositories/cuentas.repository.js');
   const cuenta = await findById(cuentaId);
   if (!cuenta) {
     throw new AppError(404, 'Cuenta no encontrada', 'CUENTA_NOT_FOUND');
   }
   if (cuenta.estado !== 'ACTIVA') {
     throw new AppError(400, 'La cuenta debe estar activa', 'CUENTA_INACTIVE');
+  }
+  if (await hasChildren(cuentaId)) {
+    throw new AppError(
+      400,
+      'El Fondo a rendir debe ser una cuenta final (sin subcuentas)',
+      'CUENTA_NO_IMPUTABLE'
+    );
   }
 
   await configRepo.upsert(

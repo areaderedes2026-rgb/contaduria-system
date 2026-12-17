@@ -30,6 +30,11 @@ export function puedeEditar(estado: EstadoExpediente, anulado: boolean): boolean
   return estado === 'INICIADO' && !anulado;
 }
 
+/** Corrección de datos (número, año, proveedor, detalle, fecha) e importe. */
+export function puedeCorregirDatos(estado: EstadoExpediente, anulado: boolean): boolean {
+  return !anulado && estado !== 'ARCHIVADO';
+}
+
 export function puedeEliminar(estado: EstadoExpediente, anulado: boolean): boolean {
   return estado === 'INICIADO' && !anulado;
 }

@@ -35,6 +35,13 @@ function mapTransactionError(error: unknown): never {
     if (error.message.startsWith('INSUFFICIENT_BALANCE')) {
       throw new AppError(400, 'Saldo insuficiente en Fondo a rendir', 'INSUFFICIENT_BALANCE');
     }
+    if (error.message.startsWith('CUENTA_NO_IMPUTABLE')) {
+      throw new AppError(
+        400,
+        'La cuenta Fondo a rendir no puede tener subcuentas. Elija una cuenta final.',
+        'CUENTA_NO_IMPUTABLE'
+      );
+    }
     const map: Record<string, [number, string, string]> = {
       EXPEDIENTE_NOT_FOUND: [404, 'Expediente no encontrado', 'EXPEDIENTE_NOT_FOUND'],
       INVALID_CIRCUITO: [400, 'El expediente no es de cargo a rendir', 'INVALID_CIRCUITO'],

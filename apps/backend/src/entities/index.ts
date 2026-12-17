@@ -51,6 +51,9 @@ export interface Cuenta {
   saldo_inicial: number;
   saldo_afectado: number;
   saldo_disponible: number;
+  /** true si no tiene subcuentas: es la única que se puede imputar */
+  es_hoja: boolean;
+  hijos_count: number;
   estado: 'ACTIVA' | 'INACTIVA';
   created_at: Date;
   updated_at: Date;

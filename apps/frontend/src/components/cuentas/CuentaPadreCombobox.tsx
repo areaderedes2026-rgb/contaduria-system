@@ -11,6 +11,8 @@ interface CuentaPadreComboboxProps {
   disabled?: boolean;
   excludeId?: number;
   variant?: 'default' | 'cell';
+  searchInputId?: string;
+  onAdvance?: () => void;
 }
 
 function normalize(s: string) {
@@ -24,6 +26,8 @@ function matchesPadre(padre: CuentaPadreOption, q: string) {
   if (!q.trim()) return true;
   const needle = normalize(q.trim());
   const haystack = normalize(`${padre.codigo} ${padre.descripcion}`);
+  const asCodigo = needle.replace(/\s+/g, '.');
+  if (haystack.includes(asCodigo) || haystack.includes(needle)) return true;
   return needle.split(/\s+/).every((part) => haystack.includes(part));
 }
 
@@ -35,6 +39,8 @@ export function CuentaPadreCombobox({
   disabled,
   excludeId,
   variant = 'default',
+  searchInputId,
+  onAdvance,
 }: CuentaPadreComboboxProps) {
   const listId = useId();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -126,6 +132,7 @@ export function CuentaPadreCombobox({
         />
         <input
           ref={inputRef}
+          id={searchInputId}
           value={query}
           disabled={disabled}
           placeholder="Buscar padre por código o descripción..."
@@ -135,17 +142,21 @@ export function CuentaPadreCombobox({
           }}
           onFocus={() => setOpen(true)}
           onKeyDown={(e) => {
-            if (!open) return;
             if (e.key === 'ArrowDown') {
+              if (!open) return;
               e.preventDefault();
               setHighlight((h) => Math.min(h + 1, resultados.length));
             } else if (e.key === 'ArrowUp') {
+              if (!open) return;
               e.preventDefault();
               setHighlight((h) => Math.max(h - 1, 0));
             } else if (e.key === 'Enter') {
               e.preventDefault();
-              if (highlight === 0) select(null);
-              else if (resultados[highlight - 1]) select(resultados[highlight - 1]);
+              if (open) {
+                if (highlight === 0) select(null);
+                else if (resultados[highlight - 1]) select(resultados[highlight - 1]);
+              }
+              onAdvance?.();
             } else if (e.key === 'Escape') {
               // No dejar que el Modal contenedor también se cierre
               e.stopPropagation();

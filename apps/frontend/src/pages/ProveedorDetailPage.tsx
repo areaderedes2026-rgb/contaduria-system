@@ -37,6 +37,12 @@ import {
 } from '@/utils/format';
 import { buildReturnState } from '@/utils/navigationReturn';
 import { ApiClientError } from '@/services/api';
+import { HistorialFiltersBar } from '@/components/historial/HistorialFiltersBar';
+import {
+  EMPTY_HISTORIAL_FILTERS,
+  filterHistorial,
+  type HistorialFilterState,
+} from '@/utils/historialFilters';
 import type { AuditoriaRegistro, Expediente, Proveedor } from '@/types';
 
 type TabId = 'datos' | 'expedientes' | 'historial';
@@ -99,6 +105,8 @@ export function ProveedorDetailPage() {
   const [deactivateModal, setDeactivateModal] = useState(false);
   const [leaveModal, setLeaveModal] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [historialFilters, setHistorialFilters] =
+    useState<HistorialFilterState>(EMPTY_HISTORIAL_FILTERS);
 
   useEffect(() => {
     const fromUrl = parseTab(searchParams.get('tab'));
@@ -136,6 +144,11 @@ export function ProveedorDetailPage() {
     queryFn: () => getProveedorHistorial(proveedorId),
     enabled: !isNaN(proveedorId),
   });
+
+  const historialFiltrado = useMemo(
+    () => filterHistorial(historial ?? [], historialFilters),
+    [historial, historialFilters]
+  );
 
   const { data: expedientesData, isLoading: loadingExpedientes } = useQuery({
     queryKey: ['expedientes', 'por-proveedor', proveedorId],
@@ -758,12 +771,22 @@ export function ProveedorDetailPage() {
             <div className="border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
               Cambios registrados sobre este proveedor (alta, edición y baja)
             </div>
+            <HistorialFiltersBar
+              items={historial ?? []}
+              filters={historialFilters}
+              onChange={setHistorialFilters}
+              visibleCount={historialFiltrado.length}
+            />
             <SpreadsheetGrid
               columns={historialColumns}
-              data={historial ?? []}
+              data={historialFiltrado}
               rowKey={(item) => item.id}
               showRowNumbers
-              emptyMessage="Sin movimientos de auditoría para este proveedor"
+              emptyMessage={
+                historial?.length
+                  ? 'Ningún registro coincide con el filtro'
+                  : 'Sin movimientos de auditoría para este proveedor'
+              }
             />
           </>
         )}

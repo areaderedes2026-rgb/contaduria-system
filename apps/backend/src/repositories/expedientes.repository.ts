@@ -309,13 +309,20 @@ export async function getNextNumero(anio: number): Promise<number> {
   return (result.rows[0]?.ultimo_numero ?? 0) + 1;
 }
 
-export async function existsByNumeroAnio(numero: number, anio: number): Promise<boolean> {
-  const result = await query(
-    `SELECT 1 FROM expedientes
-     WHERE numero = $1 AND anio = $2 AND deleted_at IS NULL
-     LIMIT 1`,
-    [numero, anio]
-  );
+export async function existsByNumeroAnio(
+  numero: number,
+  anio: number,
+  excludeId?: number
+): Promise<boolean> {
+  const values: unknown[] = [numero, anio];
+  let sql = `SELECT 1 FROM expedientes
+     WHERE numero = $1 AND anio = $2 AND deleted_at IS NULL`;
+  if (excludeId != null) {
+    values.push(excludeId);
+    sql += ` AND id <> $3`;
+  }
+  sql += ` LIMIT 1`;
+  const result = await query(sql, values);
   return result.rowCount > 0;
 }
 
@@ -385,9 +392,17 @@ export async function create(data: {
   return expediente;
 }
 
+export async function bumpExpedienteNumeracion(anio: number, numero: number): Promise<void> {
+  await withTransaction(async (client) => {
+    await bumpYearlyNumero(client, 'expediente_numeracion', anio, numero);
+  });
+}
+
 export async function update(
   id: number,
   data: Partial<{
+    numero: number;
+    anio: number;
     proveedor_ids: number[];
     importe: number;
     detalle: string;

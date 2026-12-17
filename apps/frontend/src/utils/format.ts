@@ -17,32 +17,60 @@ export function toImporteInput(value: number): string {
   return `${intFormatted},${decPart}`;
 }
 
-/**
- * Formatea un importe mientras se escribe (formato argentino: 1.234.567,89).
- * Sin coma en la entrada → agrega ",00". Con coma → respeta hasta 2 decimales.
- */
-export function formatImporteInput(value: string): string {
-  const cleaned = value.replace(/[^\d,]/g, '');
-  if (!cleaned) return '';
+function splitImporteTyping(value: string): { intRaw: string; decRaw: string | null } | null {
+  const s = value.replace(/[^\d.,]/g, '');
+  if (!s) return null;
 
-  const commaIndex = cleaned.indexOf(',');
-  const hasComma = commaIndex !== -1;
+  const lastComma = s.lastIndexOf(',');
+  const lastDot = s.lastIndexOf('.');
 
-  let intRaw = (hasComma ? cleaned.slice(0, commaIndex) : cleaned).replace(/\D/g, '');
-  let decRaw = hasComma
-    ? cleaned.slice(commaIndex + 1).replace(/\D/g, '').slice(0, 2)
-    : '00';
+  let intPart: string;
+  let decPart: string | null = null;
 
-  intRaw = intRaw.replace(/^0+(?=\d)/, '');
-  if (intRaw === '') intRaw = '0';
-
-  const intFormatted = intRaw.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
-
-  if (!hasComma) {
-    return `${intFormatted},00`;
+  if (lastComma >= 0 && lastDot >= 0) {
+    if (lastComma > lastDot) {
+      intPart = s.slice(0, lastComma);
+      decPart = s.slice(lastComma + 1);
+    } else {
+      intPart = s.slice(0, lastDot);
+      decPart = s.slice(lastDot + 1);
+    }
+  } else if (lastComma >= 0) {
+    intPart = s.slice(0, lastComma);
+    decPart = s.slice(lastComma + 1);
+  } else if (lastDot >= 0) {
+    const after = s.slice(lastDot + 1).replace(/\D/g, '');
+    // Punto como decimal: al final, o 1–2 dígitos. Tres dígitos = miles (1.000).
+    if (after.length <= 2) {
+      intPart = s.slice(0, lastDot);
+      decPart = after;
+    } else {
+      intPart = s;
+      decPart = null;
+    }
+  } else {
+    intPart = s;
+    decPart = null;
   }
 
-  return `${intFormatted},${decRaw}`;
+  let intRaw = intPart.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+  if (intRaw === '') intRaw = '0';
+  const decRaw = decPart == null ? null : decPart.replace(/\D/g, '').slice(0, 2);
+  return { intRaw, decRaw };
+}
+
+/**
+ * Formatea un importe mientras se escribe (formato argentino: 1.234.567,89).
+ * Miles con punto. Coma o punto inician los decimales (hasta 2).
+ * No fuerza ",00" al tipear: eso se completa al salir del campo.
+ */
+export function formatImporteInput(value: string): string {
+  const parts = splitImporteTyping(value);
+  if (!parts) return '';
+
+  const intFormatted = parts.intRaw.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  if (parts.decRaw == null) return intFormatted;
+  return `${intFormatted},${parts.decRaw}`;
 }
 
 /** Completa decimales a 2 dígitos (usar en blur). */
@@ -57,6 +85,19 @@ export function finalizeImporteInput(value: string): string {
 /**
  * Posición del cursor tras reformatear, para seguir escribiendo en la parte correcta.
  */
+function prefixEnteredDecimals(prefix: string): number | null {
+  const comma = prefix.lastIndexOf(',');
+  const dot = prefix.lastIndexOf('.');
+  if (comma >= 0 && comma > dot) {
+    return prefix.slice(comma + 1).replace(/\D/g, '').length;
+  }
+  if (dot >= 0 && dot > comma) {
+    const after = prefix.slice(dot + 1);
+    if (/^\d{0,2}$/.test(after)) return after.replace(/\D/g, '').length;
+  }
+  return null;
+}
+
 export function getImporteCaretIndex(
   rawValue: string,
   rawCursor: number,
@@ -65,11 +106,10 @@ export function getImporteCaretIndex(
   if (!formatted) return 0;
 
   const prefix = rawValue.slice(0, Math.max(0, rawCursor));
-  const commaInPrefix = prefix.indexOf(',') !== -1;
   const formattedComma = formatted.indexOf(',');
+  const decTyped = prefixEnteredDecimals(prefix);
 
-  if (commaInPrefix) {
-    const decTyped = (prefix.split(',')[1] ?? '').replace(/\D/g, '').length;
+  if (decTyped != null) {
     if (formattedComma === -1) return formatted.length;
     return Math.min(formattedComma + 1 + Math.min(decTyped, 2), formatted.length);
   }
@@ -96,7 +136,30 @@ export function getImporteCaretIndex(
 export function parseImporteAR(formatted: string): number {
   const trimmed = formatted.trim();
   if (!trimmed) return NaN;
-  const normalized = trimmed.replace(/\./g, '').replace(',', '.');
+
+  const lastComma = trimmed.lastIndexOf(',');
+  const lastDot = trimmed.lastIndexOf('.');
+
+  let normalized: string;
+  if (lastComma >= 0 && lastDot >= 0) {
+    normalized =
+      lastComma > lastDot
+        ? trimmed.replace(/\./g, '').replace(',', '.')
+        : trimmed.replace(/,/g, '');
+  } else if (lastComma >= 0) {
+    normalized = trimmed.replace(/\./g, '').replace(',', '.');
+  } else if (lastDot >= 0) {
+    const after = trimmed.slice(lastDot + 1).replace(/\D/g, '');
+    if (after.length <= 2) {
+      const intPart = trimmed.slice(0, lastDot).replace(/\D/g, '') || '0';
+      normalized = `${intPart}.${after || '0'}`;
+    } else {
+      normalized = trimmed.replace(/\./g, '');
+    }
+  } else {
+    normalized = trimmed.replace(/\D/g, '');
+  }
+
   return parseFloat(normalized);
 }
 

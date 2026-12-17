@@ -63,11 +63,12 @@ export async function generarReporte(tipo: string, rawFiltros: Record<string, un
     case 'ejecucion-presupuestaria': {
       const rows = await reportesRepo.getReporteEjecucionPresupuestaria(filtros);
       datos = rows;
+      const hojas = rows.filter((r) => r.es_hoja);
       totales = {
-        presupuesto: rows.reduce((s, r) => s + r.saldo_inicial, 0),
-        afectado: rows.reduce((s, r) => s + r.saldo_afectado, 0),
-        disponible: rows.reduce((s, r) => s + r.saldo_disponible, 0),
-        pagado: rows.reduce((s, r) => s + r.monto_pagado, 0),
+        presupuesto: hojas.reduce((s, r) => s + r.saldo_inicial, 0),
+        afectado: hojas.reduce((s, r) => s + r.saldo_afectado, 0),
+        disponible: hojas.reduce((s, r) => s + r.saldo_disponible, 0),
+        pagado: hojas.reduce((s, r) => s + r.monto_pagado, 0),
       };
       break;
     }

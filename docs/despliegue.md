@@ -20,7 +20,7 @@ Haga así:
 
 1. **Con su internet (hotspot):** instalar Git, Node, Docker, clonar el repo, `npm install`, `npm run db:up`, migraciones, seed, `npm run build`, PM2, mkcert (`mkcert -install`).
 2. **Después, conectar esa PC al WiFi de la oficina** (aunque ese WiFi todavía no tenga internet).
-3. Recién ahí: IP fija, **Cambiar red** (doble clic, como administrador), firewall, y las otras PCs con el kit `infra\certs\kit-clientes`.
+3. Recién ahí: IP fija y **Cambiar red** (como administrador). En el Escritorio queda `Kit-Contaduria-PC-trabajo` para las otras PCs.
 
 No genere certificados ni anote “la IP definitiva” mientras esté en el hotspot. Cuando tenga internet de la oficina, las actualizaciones (`git pull` / Actualizar Contaduría) ya salen por esa red, sin volver al celular.
 
@@ -263,46 +263,47 @@ npm run office:red
 
 Eso, sin pegar nada a mano:
 
+- elige la IP del **WiFi real** (ignora WSL / Hyper-V)
 - genera los certificados HTTPS (IP actual + `contaduria.local`)
 - escribe `HTTPS_KEY_PATH` / `HTTPS_CERT_PATH` en `apps\backend\.env`
 - pone `contaduria.local` en el `hosts` del servidor
-- arma `C:\contaduria\infra\certs\kit-clientes` (pendrive para las otras PCs)
+- abre el **puerto 3000** y el ping en el firewall, y marca la red como **Privada**
+- arma el kit de clientes y lo copia al Escritorio: `Kit-Contaduria-PC-trabajo`
 - reinicia PM2 si ya estaba corriendo
 
 Copie al escritorio un acceso directo a `cambiar-red.bat` con el nombre **Cambiar red**.
 
 ### Kit para las otras PCs
 
-La carpeta `infra\certs\kit-clientes` ya trae `rootCA.pem`, `oficina-ip.txt` y `configurar-acceso-cliente.bat`. Cópiela a un pendrive (Parte C).
+En el Escritorio del servidor queda `Kit-Contaduria-PC-trabajo`. Cópiela a un pendrive (Parte C). Adentro está `CONECTAR-PC.bat`.
 
-## B7. Firewall de Windows (solo el puerto 3000)
+## B7. Firewall de Windows
 
-En el **servidor**:
+**Cambiar red** (B6) ya deja el puerto **3000** y el ping abiertos, y la red como Privada. No hace falta el panel de Windows.
 
-1. Panel de control → Sistema y seguridad → Firewall de Windows Defender → Configuración avanzada.
-2. Reglas de entrada → Nueva regla → Puerto → TCP → **3000** → Permitir la conexión.
-3. Márquela para **Privado** (red de oficina). No hace falta Público.
-4. Nombre: `Contaduria-3000`.
+Si alguna PC de trabajo sigue sin entrar, vuelva a ejecutar **Cambiar red** como administrador.
 
 **No** abra 5432 ni 5433. Postgres queda solo en esa PC.
 
 ## B8. Arrancar el sistema (PM2)
 
-```bat
-cd C:\contaduria
-npx pm2 start ecosystem.config.cjs
-npx pm2 save
-```
+En el servidor, doble clic:
 
-Debe decir algo como `contaduria-api` **online**.
+`infra\scripts\iniciar-servidor.bat`
 
-Compruebe en **esa misma PC**, Chrome:
+Eso levanta Docker, deja `contaduria.local` apuntando a **esta misma PC** (`127.0.0.1`, no al WiFi), arranca PM2, espera el puerto 3000 y abre Chrome.
+
+Compruebe siempre:
 
 ```
 https://contaduria.local:3000
 ```
 
-Puede avisar de certificado: continúe (en el servidor la CA ya está instalada con `mkcert -install`). Debe verse el login.
+**No** abra la app por `192.168.x.x` en el servidor: Windows a menudo no puede hablar con su propia IP y queda “Conectando con el servidor…” aunque PM2 esté `online`.
+
+Si hace falta solo el hosts (una vez, como administrador):
+
+`infra\scripts\fijar-hosts-servidor.bat`
 
 Ver logs si no arranca:
 
@@ -310,27 +311,14 @@ Ver logs si no arranca:
 npx pm2 logs contaduria-api
 ```
 
-Si dice que no conecta a PostgreSQL: Docker Desktop cerrado. Ábralo, `npm run db:up`, `npx pm2 restart contaduria-api`.
+Si dice que no conecta a PostgreSQL: Docker Desktop cerrado. Ábralo y vuelva a **Iniciar servidor**.
 
 ### Que arranque al encender Windows
 
-1. Docker Desktop: ya debe iniciar con Windows (B2).
-2. PM2 en Windows: en PowerShell **como administrador**:
+1. Docker Desktop: inicio con Windows (B2).
+2. La primera vez que corra **Iniciar servidor**, deja un atajo en Inicio de Windows (`Iniciar Contaduria.lnk`). Al iniciar sesión se levanta solo.
 
-```powershell
-npm install -g pm2-windows-startup
-pm2-startup install
-cd C:\contaduria
-npx pm2 save
-```
-
-Si `pm2-startup` falla, alternativa: Programador de tareas → al iniciar sesión del usuario, ejecutar:
-
-```
-C:\contaduria\infra\scripts\iniciar-servidor.bat
-```
-
-(ese archivo está en el repo; inicia Docker compose si hace falta y resucita PM2).
+No hace falta `pm2-startup` a mano.
 
 ## B9. Atajos en el escritorio del servidor
 
@@ -359,40 +347,33 @@ No instale la PWA usando `https://192.168.x.x:3000`. Use siempre:
 https://contaduria.local:3000
 ```
 
-En el servidor lo deja **Cambiar red**. En cada PC de trabajo lo deja `configurar-acceso-cliente.bat` (Parte C).
+En el servidor lo deja **Cambiar red**. En cada PC de trabajo lo deja `CONECTAR-PC.bat` (Parte C).
 
 El día que cambien el router o el WiFi, no se reinstala el sistema ni la PWA: solo se vuelve a correr **Cambiar red** en el servidor y el `.bat` de acceso en cada puesto.
 
 ---
 
-# Parte C — Cada PC de trabajo (clientes)
+# Parte C — Cada PC de trabajo (la 2da, la 3ra, etc.)
 
-**No** instale Node, Git, Docker ni clone el repo.
+**No** instale Node, Git, Docker ni clone el repo. Es el mismo procedimiento para todas.
 
-Copie a un pendrive la carpeta del servidor:
+En el **servidor**, copie a un pendrive (o USB) la carpeta del Escritorio:
 
-`C:\contaduria\infra\certs\kit-clientes`
+`Kit-Contaduria-PC-trabajo`
+
+(si no está, ejecute **Cambiar red** una vez).
 
 ## C1. Misma red
 
-La PC tiene que estar en la **misma WiFi/LAN** que el servidor. Apague VPN si molesta la red local.
+La PC tiene que estar en la **misma WiFi** que el servidor. Sin VPN.
 
-## C2. Confiar el certificado (una sola vez)
+## C2. Un solo clic
 
-Sin esto, el navegador muestra “No es seguro” y la PWA puede no instalarse.
+En esa PC: abra el pendrive → clic derecho en **`CONECTAR-PC.bat`** → **Ejecutar como administrador**.
 
-1. En el pendrive, `rootCA.pem` (si Windows no lo abre, cámbielo a `.crt`).
-2. Instalar certificado → **Máquina local** → Siguiente.
-3. Marque **Colocar todos los certificados en el siguiente almacén** → Examinar → **Entidades de certificación raíz de confianza**.
-4. Finalizar. Acepte la advertencia de seguridad.
+Eso hace las tres cosas: nombre `contaduria.local`, certificado de confianza y un ping para ver si llega al servidor.
 
-Si cambia la red más adelante, **no** hay que volver a instalar esta CA.
-
-## C3. Apuntar `contaduria.local` (primera vez y si cambia la red)
-
-Clic derecho en `configurar-acceso-cliente.bat` → **Ejecutar como administrador**.
-
-Lee la IP de `oficina-ip.txt` (ya viene en el kit). Luego abra Chrome o Edge:
+Si el ping sale **OK**, abra Chrome o Edge:
 
 ```
 https://contaduria.local:3000
@@ -400,13 +381,15 @@ https://contaduria.local:3000
 
 Debe verse el login, sin candado rojo. No use la IP para instalar la PWA.
 
-## C4. Instalar como PWA
+Si el ping **falla**, no es el programa: misma WiFi, **Cambiar red** en el servidor, o el router aislando PCs.
+
+## C3. Instalar como PWA
 
 En Chrome/Edge, a la derecha de la barra de direcciones: icono **Instalar** / “Instalar Contaduria”, o el cartel de la propia pantalla.
 
 Queda un icono en el escritorio o en el menú Inicio, como una aplicación. Los datos **no** viven en esa PC: todo está en el servidor.
 
-## C5. Probar de verdad
+## C4. Probar de verdad
 
 Con dos PCs a la vez:
 
@@ -414,7 +397,7 @@ Con dos PCs a la vez:
 2. Crear un expediente en una, verlo en la otra (recargar listado).
 3. Una afectación, un libramiento.
 
-Si una PC no entra: firewall del servidor (B7), IP incorrecta, o no están en la misma red.
+Si una PC no entra: vuelva a **Cambiar red** en el servidor y `CONECTAR-PC.bat` en esa PC. Si el ping del `.bat` falla, es red (WiFi distinta o router), no el sistema.
 
 ---
 
@@ -449,11 +432,9 @@ No se reinstala Node, Docker ni la base. La PWA **tampoco** se reinstala si se a
 
 1. Conecte el **servidor** a la red nueva y, si puede, deje IP fija de nuevo.
 2. En el escritorio del servidor, **Cambiar red** (como administrador). Espere el mensaje de listo.
-3. Copie de nuevo `C:\contaduria\infra\certs\kit-clientes` al pendrive (trae la IP nueva).
-4. En **cada** PC de trabajo: `configurar-acceso-cliente.bat` como administrador.
+3. Copie de nuevo `Kit-Contaduria-PC-trabajo` del Escritorio al pendrive.
+4. En **cada** PC de trabajo: `CONECTAR-PC.bat` como administrador.
 5. Abrir `https://contaduria.local:3000` (el mismo icono de la PWA).
-
-No hace falta volver a instalar `rootCA.pem`.
 
 ---
 
@@ -529,8 +510,8 @@ Eso **reemplaza** la base actual por la del archivo. El `.env` y los certificado
 | Problema | Qué revisar |
 |----------|-------------|
 | “No se pudo conectar al servidor” en las otras PCs | IP, misma WiFi, firewall puerto 3000, PM2 online |
-| Login no carga / certificado rojo | Parte C2 (CA) o **Cambiar red** en el servidor y el `.bat` de acceso en esa PC |
-| Cambió el WiFi y nadie entra | Parte D2: Cambiar red + kit-clientes en cada puesto |
+| Login no carga / certificado rojo | **Cambiar red** en el servidor y `CONECTAR-PC.bat` en esa PC |
+| Cambió el WiFi y nadie entra | Parte D2: Cambiar red + `CONECTAR-PC.bat` en cada puesto |
 | Error de PostgreSQL al arrancar | Docker Desktop abierto + `npm run db:up` |
 | `git pull` pide clave | Token de GitHub; internet |
 | `npm run deploy` falla a mitad | No se reinició PM2; se queda la versión vieja. Corrija y vuelva a ejecutar el `.bat` |

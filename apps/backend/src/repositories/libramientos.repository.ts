@@ -2,6 +2,10 @@ import { query, withTransaction } from '../database/pool.js';
 import type { Libramiento, LibramientoDetalle } from '../entities/index.js';
 import { formatLibramientoNumero } from '../utils/libramiento.utils.js';
 import { allocateYearlyNumero, bumpYearlyNumero } from '../utils/numeracion.js';
+import {
+  applyEstadoExpedienteDerivado,
+  puedeLibrarPendiente,
+} from '../utils/expedienteEstado.js';
 
 interface LibramientoRow {
   id: number;
@@ -292,7 +296,7 @@ export async function create(data: CreateLibramientoData): Promise<number> {
     if (!expediente || expediente.anulado) {
       throw new Error('EXPEDIENTE_NOT_FOUND');
     }
-    if (expediente.estado !== 'AFECTADO') {
+    if (!puedeLibrarPendiente(expediente.estado, expediente.anulado)) {
       throw new Error('INVALID_EXPEDIENTE_STATE');
     }
 
@@ -348,18 +352,20 @@ export async function create(data: CreateLibramientoData): Promise<number> {
       );
     }
 
-    await client.query(
-      `UPDATE expedientes SET estado = 'LIBRADO', usuario_modificacion_id = $1, updated_at = NOW()
-       WHERE id = $2 AND deleted_at IS NULL`,
-      [data.usuario_creacion_id, data.expediente_id]
+    const transicion = await applyEstadoExpedienteDerivado(
+      client,
+      data.expediente_id,
+      data.usuario_creacion_id
     );
 
     const numeroCompleto = formatLibramientoNumero(numero, data.fecha);
     await client.query(
       `INSERT INTO expediente_historial (expediente_id, accion, estado_anterior, estado_nuevo, observacion, usuario_id)
-       VALUES ($1, 'LIBRAMIENTO', 'AFECTADO', 'LIBRADO', $2, $3)`,
+       VALUES ($1, 'LIBRAMIENTO', $2, $3, $4, $5)`,
       [
         data.expediente_id,
+        transicion.anterior,
+        transicion.nuevo,
         `Libramiento ${numeroCompleto} — Neto: ${data.neto}`,
         data.usuario_creacion_id,
       ]
@@ -400,25 +406,23 @@ export async function anular(id: number, motivo: string, usuarioId: number): Pro
       [motivo, usuarioId, id]
     );
 
-    const activeCount = await client.query<{ total: string }>(
-      `SELECT COUNT(*)::text AS total FROM libramientos
-       WHERE expediente_id = $1 AND deleted_at IS NULL AND anulado = false`,
-      [libramiento.expediente_id]
+    const transicion = await applyEstadoExpedienteDerivado(
+      client,
+      libramiento.expediente_id,
+      usuarioId
     );
 
-    if (parseInt(activeCount.rows[0]?.total ?? '0', 10) === 0) {
-      await client.query(
-        `UPDATE expedientes SET estado = 'AFECTADO', usuario_modificacion_id = $1, updated_at = NOW()
-         WHERE id = $2`,
-        [usuarioId, libramiento.expediente_id]
-      );
-
-      await client.query(
-        `INSERT INTO expediente_historial (expediente_id, accion, estado_anterior, estado_nuevo, observacion, usuario_id)
-         VALUES ($1, 'ANULACION_LIBRAMIENTO', 'LIBRADO', 'AFECTADO', $2, $3)`,
-        [libramiento.expediente_id, `Anulación libramiento ${libramiento.numero}/${libramiento.anio}`, usuarioId]
-      );
-    }
+    await client.query(
+      `INSERT INTO expediente_historial (expediente_id, accion, estado_anterior, estado_nuevo, observacion, usuario_id)
+       VALUES ($1, 'ANULACION_LIBRAMIENTO', $2, $3, $4, $5)`,
+      [
+        libramiento.expediente_id,
+        transicion.anterior,
+        transicion.nuevo,
+        `Anulación libramiento ${libramiento.numero}/${libramiento.anio}`,
+        usuarioId,
+      ]
+    );
   });
 }
 

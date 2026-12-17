@@ -1,6 +1,10 @@
 import { query } from '../database/pool.js';
 import type { Cuenta } from '../entities/index.js';
-import { calcularSaldoDisponible } from '../utils/cuenta.utils.js';
+import {
+  calcularSaldoDisponible,
+  buildSaldosAgregados,
+  type SaldoAgregado,
+} from '../utils/cuenta.utils.js';
 
 interface CuentaRow {
   id: number;
@@ -31,6 +35,8 @@ function mapCuenta(row: CuentaRow): Cuenta {
     saldo_inicial: saldoInicial,
     saldo_afectado: saldoAfectado,
     saldo_disponible: calcularSaldoDisponible(saldoInicial, saldoAfectado),
+    es_hoja: true,
+    hijos_count: 0,
     estado: row.estado,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -171,6 +177,48 @@ export async function hasChildren(id: number): Promise<boolean> {
   return result.rowCount > 0;
 }
 
+export async function getSaldosAgregadosMap(): Promise<Map<number, SaldoAgregado>> {
+  const result = await query<{
+    id: number;
+    cuenta_padre_id: number | null;
+    saldo_inicial: string;
+    saldo_afectado: string;
+  }>(
+    `SELECT id, cuenta_padre_id, saldo_inicial::text, saldo_afectado::text
+     FROM cuentas WHERE deleted_at IS NULL`
+  );
+  return buildSaldosAgregados(
+    result.rows.map((row) => ({
+      id: row.id,
+      cuenta_padre_id: row.cuenta_padre_id,
+      saldo_inicial: parseFloat(row.saldo_inicial),
+      saldo_afectado: parseFloat(row.saldo_afectado),
+    }))
+  );
+}
+
+/** Hojas del subárbol (si la cuenta es hoja, se incluye a sí misma). */
+export async function findLeafIdsInSubtree(cuentaId: number): Promise<number[]> {
+  const result = await query<{ id: number }>(
+    `WITH RECURSIVE rama AS (
+       SELECT id FROM cuentas WHERE id = $1 AND deleted_at IS NULL
+       UNION ALL
+       SELECT c.id
+       FROM cuentas c
+       INNER JOIN rama r ON c.cuenta_padre_id = r.id
+       WHERE c.deleted_at IS NULL
+     )
+     SELECT r.id
+     FROM rama r
+     WHERE NOT EXISTS (
+       SELECT 1 FROM cuentas h
+       WHERE h.cuenta_padre_id = r.id AND h.deleted_at IS NULL
+     )`,
+    [cuentaId]
+  );
+  return result.rows.map((row) => row.id);
+}
+
 export async function countChildren(id: number): Promise<number> {
   const result = await query<{ total: string }>(
     'SELECT COUNT(*)::text AS total FROM cuentas WHERE cuenta_padre_id = $1 AND deleted_at IS NULL',
@@ -273,6 +321,10 @@ export async function getTotalesPresupuesto() {
       COALESCE(SUM(saldo_inicial - saldo_afectado), 0)::text AS total_disponible
     FROM cuentas
     WHERE deleted_at IS NULL AND estado = 'ACTIVA' AND tipo IN ('RECURSO', 'GASTO')
+      AND NOT EXISTS (
+        SELECT 1 FROM cuentas h
+        WHERE h.cuenta_padre_id = cuentas.id AND h.deleted_at IS NULL
+      )
   `);
   const row = result.rows[0];
   return {
@@ -367,9 +419,9 @@ export async function getAfectacionesPorCuenta(cuentaId: number) {
      FROM afectacion_detalle ad
      INNER JOIN afectaciones a ON a.id = ad.afectacion_id AND a.deleted_at IS NULL
      INNER JOIN expedientes e ON e.id = a.expediente_id
-     WHERE ad.cuenta_id = $1
+     WHERE ad.cuenta_id = ANY($1::int[])
      ORDER BY a.fecha DESC, a.numero DESC, a.id DESC`,
-    [cuentaId]
+    [await findLeafIdsInSubtree(cuentaId)]
   );
 
   return result.rows.map((r) => ({
@@ -388,6 +440,7 @@ export async function getAfectacionesPorCuenta(cuentaId: number) {
 }
 
 export async function getMovimientosPorCuenta(cuentaId: number) {
+  const leafIds = await findLeafIdsInSubtree(cuentaId);
   const result = await query<{
     tipo: string;
     documento_id: number;
@@ -420,7 +473,7 @@ export async function getMovimientosPorCuenta(cuentaId: number) {
         INNER JOIN expedientes e ON e.id = l.expediente_id
         LEFT JOIN pagos p ON p.libramiento_id = l.id
           AND p.deleted_at IS NULL AND p.anulado = false
-        WHERE ld.cuenta_id = $1
+        WHERE ld.cuenta_id = ANY($1::int[])
 
         UNION ALL
 
@@ -432,10 +485,10 @@ export async function getMovimientosPorCuenta(cuentaId: number) {
                NULL, NULL, false
         FROM anticipos a
         INNER JOIN expedientes e ON e.id = a.expediente_id
-        WHERE a.cuenta_id = $1 AND a.deleted_at IS NULL
+        WHERE a.cuenta_id = ANY($1::int[]) AND a.deleted_at IS NULL
       ) mov
       ORDER BY fecha DESC, documento_id DESC`,
-    [cuentaId]
+    [leafIds]
   );
 
   return result.rows.map((r) => ({

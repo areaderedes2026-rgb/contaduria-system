@@ -15,11 +15,13 @@ import {
   Check,
   X,
   FileSearch,
+  Wallet,
 } from 'lucide-react';
 import {
   getExpediente,
   getExpedienteHistorial,
   updateExpediente,
+  ajustarImporteExpediente,
   deleteExpediente,
   anularExpediente,
   archivarExpediente,
@@ -58,6 +60,12 @@ import {
 import { ImporteInput } from '@/components/ui/ImporteInput';
 import { buildReturnState } from '@/utils/navigationReturn';
 import { ApiClientError } from '@/services/api';
+import { HistorialFiltersBar } from '@/components/historial/HistorialFiltersBar';
+import {
+  EMPTY_HISTORIAL_FILTERS,
+  filterHistorial,
+  type HistorialFilterState,
+} from '@/utils/historialFilters';
 import type {
   Afectacion,
   Anticipo,
@@ -73,15 +81,24 @@ import { MEDIO_PAGO_LABELS } from '@/services/pagos.service';
 import { formatProveedoresNombres } from '@/utils/proveedores';
 
 type TabId = 'datos' | 'afectaciones' | 'anticipos' | 'libramientos' | 'pagos' | 'historial';
-type EditableField = 'fechaIngreso' | 'proveedor' | 'importe' | 'detalle';
+type EditableField = 'numero' | 'anio' | 'fechaIngreso' | 'proveedor' | 'detalle';
 
 interface DraftState {
+  numero: string;
+  anio: string;
   fechaIngreso: string;
   proveedores: Proveedor[];
-  importe: string;
   detalle: string;
   circuito: CircuitoExpediente;
 }
+
+const HISTORIAL_ACCION_LABELS: Record<string, string> = {
+  CREACION: 'Creación',
+  MODIFICACION: 'Modificación',
+  AJUSTE_IMPORTE: 'Ajuste de importe',
+  ANULACION: 'Anulación',
+  ARCHIVO: 'Archivo',
+};
 
 const TABS: { id: TabId; label: string }[] = [
   { id: 'datos', label: 'Datos' },
@@ -106,11 +123,12 @@ function parseTab(value: string | null): TabId {
 }
 
 function draftFromExpediente(exp: {
+  numero: number;
+  anio: number;
   fechaIngreso: string;
   proveedor_id: number;
   proveedor_nombre?: string;
   proveedores?: Array<{ id: number; nombre: string; documento?: string | null }>;
-  importe: number;
   detalle: string;
   circuito?: CircuitoExpediente;
 }): DraftState {
@@ -140,9 +158,10 @@ function draftFromExpediente(exp: {
         ];
 
   return {
+    numero: String(exp.numero),
+    anio: String(exp.anio),
     fechaIngreso: exp.fechaIngreso,
     proveedores: list,
-    importe: toImporteInput(Number(exp.importe)),
     detalle: exp.detalle,
     circuito:
       exp.circuito === 'CARGO_A_RENDIR'
@@ -169,6 +188,11 @@ export function ExpedienteDetailPage() {
   const [leaveModal, setLeaveModal] = useState(false);
   const [anticipoModal, setAnticipoModal] = useState(false);
   const [libAnticipoModal, setLibAnticipoModal] = useState(false);
+  const [ajusteModal, setAjusteModal] = useState(false);
+  const [ajusteImporte, setAjusteImporte] = useState('');
+  const [ajusteMotivo, setAjusteMotivo] = useState('');
+  const [historialFilters, setHistorialFilters] =
+    useState<HistorialFilterState>(EMPTY_HISTORIAL_FILTERS);
   const [formError, setFormError] = useState('');
   const [motivoAnulacion, setMotivoAnulacion] = useState('');
   const [observacionArchivo, setObservacionArchivo] = useState('');
@@ -226,6 +250,11 @@ export function ExpedienteDetailPage() {
     queryFn: () => getExpedienteHistorial(expedienteId),
     enabled: !isNaN(expedienteId),
   });
+
+  const historialFiltrado = useMemo(
+    () => filterHistorial(historial ?? [], historialFilters),
+    [historial, historialFilters]
+  );
 
   const { data: afectacionesExp } = useQuery({
     queryKey: ['afectaciones', 'por-expediente', expedienteId],
@@ -290,16 +319,15 @@ export function ExpedienteDetailPage() {
 
   const isDirty = useMemo(() => {
     if (!expediente || !draft) return false;
-    const importeNum = parseImporteAR(draft.importe);
-    const originalImporte = Number(expediente.importe);
     const originalIds = (expediente.proveedores?.map((p) => p.id) ?? [expediente.proveedor_id]).join(',');
     const draftIds = draft.proveedores.map((p) => p.id).join(',');
     return (
+      draft.numero !== String(expediente.numero) ||
+      draft.anio !== String(expediente.anio) ||
       draft.fechaIngreso !== expediente.fechaIngreso ||
       draftIds !== originalIds ||
       draft.detalle.trim() !== expediente.detalle.trim() ||
-      draft.circuito !== (expediente.circuito ?? 'PENDIENTE') ||
-      (!Number.isNaN(importeNum) && Math.abs(importeNum - originalImporte) > 0.001)
+      draft.circuito !== (expediente.circuito ?? 'PENDIENTE')
     );
   }, [expediente, draft]);
 
@@ -337,13 +365,18 @@ export function ExpedienteDetailPage() {
   const updateMutation = useMutation({
     mutationFn: () => {
       if (!draft) throw new Error('Sin datos');
-      const importe = parseImporteAR(draft.importe);
-      if (Number.isNaN(importe) || importe <= 0) {
-        throw new ApiClientError('El importe debe ser mayor a cero', 400, 'INVALID_IMPORTE');
+      const numero = Number(draft.numero);
+      const anio = Number(draft.anio);
+      if (!Number.isInteger(numero) || numero < 1) {
+        throw new ApiClientError('El número de expediente debe ser un entero mayor a 0', 400, 'INVALID_NUMERO');
+      }
+      if (!Number.isInteger(anio) || anio < 2000 || anio > 2100) {
+        throw new ApiClientError('El año del expediente no es válido', 400, 'INVALID_ANIO');
       }
       return updateExpediente(expedienteId, {
+        numero,
+        anio,
         proveedorIds: draft.proveedores.map((p) => p.id),
-        importe,
         detalle: draft.detalle.trim(),
         fechaIngreso: draft.fechaIngreso,
         circuito: draft.circuito,
@@ -386,6 +419,28 @@ export function ExpedienteDetailPage() {
       setFormError(err instanceof ApiClientError ? err.message : 'Error al archivar'),
   });
 
+  const ajusteMutation = useMutation({
+    mutationFn: () => {
+      const importe = parseImporteAR(ajusteImporte);
+      if (Number.isNaN(importe) || importe <= 0) {
+        throw new ApiClientError('El importe debe ser mayor a cero', 400, 'INVALID_IMPORTE');
+      }
+      return ajustarImporteExpediente(expedienteId, {
+        importe,
+        motivo: ajusteMotivo.trim(),
+      });
+    },
+    onSuccess: () => {
+      setAjusteModal(false);
+      setAjusteMotivo('');
+      setFormError('');
+      setBaselineKey('');
+      invalidate();
+    },
+    onError: (err) =>
+      setFormError(err instanceof ApiClientError ? err.message : 'Error al ajustar el importe'),
+  });
+
   if (isLoading || !draft) {
     return <div className="py-12 text-center text-sm text-slate-500">Cargando expediente...</div>;
   }
@@ -402,6 +457,8 @@ export function ExpedienteDetailPage() {
   }
 
   const puedeEditar = canWrite && expediente.estado === 'INICIADO' && !expediente.anulado;
+  const puedeCorregirDatos =
+    canWrite && !expediente.anulado && expediente.estado !== 'ARCHIVADO';
   const puedeEliminar = puedeEditar;
   const puedeAnular = puedeEditar;
   const puedeArchivar =
@@ -410,7 +467,7 @@ export function ExpedienteDetailPage() {
     (expediente.estado === 'INICIADO' || expediente.estado === 'PAGADO');
 
   const startEdit = (field: EditableField) => {
-    if (!puedeEditar) return;
+    if (!puedeCorregirDatos) return;
     setEditingFields((prev) => new Set(prev).add(field));
   };
 
@@ -429,9 +486,18 @@ export function ExpedienteDetailPage() {
   };
 
   const handleSave = () => {
-    const importe = parseImporteAR(draft.importe);
-    if (!draft.fechaIngreso || !draft.detalle.trim() || Number.isNaN(importe) || importe <= 0) {
-      setFormError('Complete fecha, proveedores, importe y detalle correctamente');
+    const numero = Number(draft.numero);
+    const anio = Number(draft.anio);
+    if (!Number.isInteger(numero) || numero < 1) {
+      setFormError('El número de expediente debe ser un entero mayor a 0');
+      return;
+    }
+    if (!Number.isInteger(anio) || anio < 2000 || anio > 2100) {
+      setFormError('Indique un año válido (2000 a 2100)');
+      return;
+    }
+    if (!draft.fechaIngreso || !draft.detalle.trim()) {
+      setFormError('Complete fecha, proveedores y detalle');
       return;
     }
     if (draft.proveedores.length === 0) {
@@ -503,7 +569,9 @@ export function ExpedienteDetailPage() {
       key: 'accion',
       header: 'Acción',
       width: 'w-32',
-      render: (item) => <span className="font-medium">{item.accion}</span>,
+      render: (item) => (
+        <span className="font-medium">{HISTORIAL_ACCION_LABELS[item.accion] ?? item.accion}</span>
+      ),
     },
     {
       key: 'estado',
@@ -811,7 +879,7 @@ export function ExpedienteDetailPage() {
     alignTop = false
   ) => {
     const isEditing = editingFields.has(field);
-    const canStartEdit = puedeEditar && !isEditing;
+    const canStartEdit = puedeCorregirDatos && !isEditing;
 
     return (
       <div
@@ -832,7 +900,7 @@ export function ExpedienteDetailPage() {
         }`}
       >
         <div className="min-w-0 flex-1">{isEditing ? editor : display}</div>
-        {puedeEditar && (
+        {puedeCorregirDatos && (
           <button
             type="button"
             onClick={(e) => {
@@ -858,11 +926,38 @@ export function ExpedienteDetailPage() {
   const rows: { label: string; value: ReactNode }[] = [
     {
       label: 'Número',
-      value: <span className="font-mono font-semibold">{expediente.numero_completo}</span>,
+      value: renderEditableCell(
+        'numero',
+        <span className="font-mono font-semibold">
+          {draft.numero}/{draft.anio}
+        </span>,
+        <input
+          type="number"
+          min={1}
+          step={1}
+          value={draft.numero}
+          onChange={(e) => setDraft({ ...draft, numero: e.target.value })}
+          className={`${cellInput} font-mono`}
+          autoFocus
+        />
+      ),
     },
     {
       label: 'Año',
-      value: <span className="tabular-nums">{expediente.anio}</span>,
+      value: renderEditableCell(
+        'anio',
+        <span className="tabular-nums">{draft.anio}</span>,
+        <input
+          type="number"
+          min={2000}
+          max={2100}
+          step={1}
+          value={draft.anio}
+          onChange={(e) => setDraft({ ...draft, anio: e.target.value })}
+          className={`${cellInput} tabular-nums`}
+          autoFocus
+        />
+      ),
     },
     {
       label: 'Trámite',
@@ -936,17 +1031,26 @@ export function ExpedienteDetailPage() {
     },
     {
       label: 'Importe',
-      value: renderEditableCell(
-        'importe',
-        <span className="font-semibold tabular-nums">
-          {formatCurrency(parseImporteAR(draft.importe) || 0)}
-        </span>,
-        <ImporteInput
-          value={draft.importe}
-          onChange={(importe) => setDraft({ ...draft, importe })}
-          className={cellInput}
-          autoFocus
-        />
+      value: (
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-base font-semibold tabular-nums text-primary-800">
+            {formatCurrency(Number(expediente.importe))}
+          </span>
+          {puedeCorregirDatos && (
+            <button
+              type="button"
+              onClick={() => {
+                setAjusteImporte(toImporteInput(Number(expediente.importe)));
+                setAjusteMotivo('');
+                setFormError('');
+                setAjusteModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Wallet size={13} /> Ajustar importe
+            </button>
+          )}
+        </div>
       ),
     },
     {
@@ -1023,7 +1127,7 @@ export function ExpedienteDetailPage() {
     <div className="space-y-4">
       <DetailBackNav listTo={listPath} listLabel={listLabel} />
 
-      {formError && tab === 'datos' && !anularModal && (
+      {formError && tab === 'datos' && !anularModal && !ajusteModal && (
         <SpreadsheetFormError>{formError}</SpreadsheetFormError>
       )}
 
@@ -1046,7 +1150,7 @@ export function ExpedienteDetailPage() {
                 Cambios sin guardar
               </span>
             )}
-            {puedeEditar && isDirty && (
+            {puedeCorregirDatos && isDirty && (
               <>
                 <Button type="button" variant="secondary" size="sm" onClick={discardChanges}>
                   <X size={14} /> Descartar
@@ -1251,7 +1355,11 @@ export function ExpedienteDetailPage() {
           <>
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-600">
               <span>Libramientos emitidos a partir de los anticipos de este expediente</span>
-              {canWrite && expediente.estado === 'AFECTADO' && !expediente.anulado && (
+              {canWrite &&
+                !expediente.anulado &&
+                (expediente.estado === 'AFECTADO' ||
+                  expediente.estado === 'LIBRADO' ||
+                  expediente.estado === 'PAGADO') && (
                 <button
                   type="button"
                   onClick={() => setLibAnticipoModal(true)}
@@ -1317,13 +1425,25 @@ export function ExpedienteDetailPage() {
         )}
 
         {tab === 'historial' && (
-          <SpreadsheetGrid
-            columns={historialColumns}
-            data={historial ?? []}
-            rowKey={(item) => item.id}
-            showRowNumbers
-            emptyMessage="Sin movimientos registrados"
-          />
+          <>
+            <HistorialFiltersBar
+              items={historial ?? []}
+              filters={historialFilters}
+              onChange={setHistorialFilters}
+              visibleCount={historialFiltrado.length}
+            />
+            <SpreadsheetGrid
+              columns={historialColumns}
+              data={historialFiltrado}
+              rowKey={(item) => item.id}
+              showRowNumbers
+              emptyMessage={
+                historial?.length
+                  ? 'Ningún registro coincide con el filtro'
+                  : 'Sin movimientos registrados'
+              }
+            />
+          </>
         )}
       </SpreadsheetShell>
 
@@ -1337,6 +1457,62 @@ export function ExpedienteDetailPage() {
           </Button>
           <Button variant="danger" onClick={confirmLeave}>
             Salir sin guardar
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        open={ajusteModal}
+        onClose={() => setAjusteModal(false)}
+        title="Ajustar importe del expediente"
+        size="md"
+      >
+        {formError && (
+          <div className="mb-4">
+            <Alert type="error">{formError}</Alert>
+          </div>
+        )}
+        <p className="mb-4 text-sm text-slate-600">
+          Importe actual: <strong>{formatCurrency(Number(expediente.importe))}</strong> ·{' '}
+          {isCargo ? 'Anticipado' : 'Afectado'}:{' '}
+          <strong>{formatCurrency(importeComprometido)}</strong>. El nuevo importe no puede ser
+          menor a lo ya comprometido. Si queda saldo, se puede seguir afectando o anticipando.
+          Queda registrado en el historial.
+        </p>
+        <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Nuevo importe
+        </label>
+        <ImporteInput
+          value={ajusteImporte}
+          onChange={setAjusteImporte}
+          className="mb-4 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20"
+          placeholder="0,00"
+        />
+        <label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Motivo del ajuste
+        </label>
+        <textarea
+          value={ajusteMotivo}
+          onChange={(e) => setAjusteMotivo(e.target.value)}
+          rows={3}
+          className="mb-6 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20"
+          placeholder="Ej: el importe informado era incorrecto / ampliación del gasto..."
+        />
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={() => setAjusteModal(false)}>
+            Cancelar
+          </Button>
+          <Button
+            loading={ajusteMutation.isPending}
+            disabled={
+              !ajusteMotivo.trim() ||
+              ajusteMotivo.trim().length < 3 ||
+              Number.isNaN(parseImporteAR(ajusteImporte)) ||
+              parseImporteAR(ajusteImporte) <= 0
+            }
+            onClick={() => ajusteMutation.mutate()}
+          >
+            Confirmar ajuste
           </Button>
         </div>
       </Modal>

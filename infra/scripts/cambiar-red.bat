@@ -39,8 +39,9 @@ set EXITCODE=%ERRORLEVEL%
 
 echo.
 if %EXITCODE% equ 0 (
-  echo Listo. Copie infra\certs\kit-clientes a un pendrive
-  echo y ejecute configurar-acceso-cliente.bat en cada PC de trabajo.
+  echo Listo. En el Escritorio quedo "Kit-Contaduria-PC-trabajo".
+  echo Copiela a un pendrive y en la otra PC ejecute CONECTAR-PC.bat
+  echo (clic derecho, Ejecutar como administrador).
 ) else (
   echo Hubo un error. Revise los mensajes de arriba.
 )

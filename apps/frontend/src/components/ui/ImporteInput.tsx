@@ -20,9 +20,31 @@ interface ImporteInputProps extends NativeInputProps {
   onChange: (value: string) => void;
 }
 
+function isDecimalSeparatorKey(event: KeyboardEvent<HTMLInputElement>): boolean {
+  if (event.ctrlKey || event.metaKey || event.altKey) return false;
+  return (
+    event.key === ',' ||
+    event.key === '.' ||
+    event.key === 'Decimal' ||
+    event.code === 'NumpadDecimal'
+  );
+}
+
+function applyCaret(
+  el: HTMLInputElement | null,
+  start: number,
+  end: number = start
+): void {
+  requestAnimationFrame(() => {
+    if (!el) return;
+    const max = el.value.length;
+    el.setSelectionRange(Math.min(start, max), Math.min(end, max));
+  });
+}
+
 /**
- * Input de importe argentino: miles con punto y siempre decimales con coma
- * (ej. 1.234.567,89). Mantiene el cursor al escribir.
+ * Input de importe argentino: miles con punto y decimales con coma
+ * (ej. 1.234.567,89). Coma o punto (incluido el del numérico) abren los decimales.
  */
 export function ImporteInput({
   value,
@@ -35,6 +57,21 @@ export function ImporteInput({
 }: ImporteInputProps) {
   const ref = useRef<HTMLInputElement>(null);
 
+  const beginDecimals = () => {
+    const base = value.trim() ? formatImporteInput(value) : '0';
+    const commaAt = base.indexOf(',');
+    const withComma = commaAt === -1 ? `${base},` : base;
+    const comma = withComma.indexOf(',');
+    const decimals = withComma.slice(comma + 1);
+    onChange(withComma);
+
+    if (!decimals || /^0+$/.test(decimals)) {
+      applyCaret(ref.current, comma + 1, withComma.length);
+    } else {
+      applyCaret(ref.current, withComma.length);
+    }
+  };
+
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target;
     const raw = input.value;
@@ -43,16 +80,18 @@ export function ImporteInput({
     onChange(next);
 
     const caret = getImporteCaretIndex(raw, rawCursor, next);
-    requestAnimationFrame(() => {
-      const el = ref.current;
-      if (!el) return;
-      el.setSelectionRange(caret, caret);
-    });
+    applyCaret(ref.current, caret);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     onKeyDown?.(event);
     if (event.defaultPrevented) return;
+
+    if (isDecimalSeparatorKey(event)) {
+      event.preventDefault();
+      beginDecimals();
+      return;
+    }
 
     const el = event.currentTarget;
     const start = el.selectionStart ?? 0;
@@ -62,7 +101,6 @@ export function ImporteInput({
     const comma = value.indexOf(',');
     if (comma === -1) return;
 
-    // Si el cursor está en los decimales ",00", borrar dígito entero (evita quedar trabado)
     if (start > comma) {
       const decimals = value.slice(comma + 1);
       const onlyZeros = /^0*$/.test(decimals);
@@ -76,9 +114,14 @@ export function ImporteInput({
           const node = ref.current;
           if (!node || !next) return;
           const pos = next.indexOf(',');
-          node.setSelectionRange(pos, pos);
+          node.setSelectionRange(pos === -1 ? next.length : pos, pos === -1 ? next.length : pos);
         });
       }
+    } else if (start === comma + 1 || start === comma) {
+      event.preventDefault();
+      const next = formatImporteInput(value.slice(0, comma));
+      onChange(next);
+      applyCaret(ref.current, next.length);
     }
   };
 

@@ -53,6 +53,13 @@ function mapTransactionError(error: unknown): never {
     if (error.message.startsWith('CUENTA_INACTIVE')) {
       throw new AppError(400, 'Una de las cuentas no está activa', 'CUENTA_INACTIVE');
     }
+    if (error.message.startsWith('CUENTA_NO_IMPUTABLE')) {
+      throw new AppError(
+        400,
+        'Solo se pueden afectar cuentas finales (sin subcuentas). Elija una cuenta hija.',
+        'CUENTA_NO_IMPUTABLE'
+      );
+    }
     if (error.message.startsWith('INSUFFICIENT_BALANCE')) {
       throw new AppError(400, 'Saldo disponible insuficiente en una o más cuentas', 'INSUFFICIENT_BALANCE');
     }
@@ -295,6 +302,10 @@ export async function getCuentasDisponibles(afectacionId?: number) {
            FROM configuracion WHERE clave = 'cuenta_fondo_a_rendir_id'
          ),
          0
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM cuentas h
+         WHERE h.cuenta_padre_id = cuentas.id AND h.deleted_at IS NULL
        )
        AND (
          (saldo_inicial - saldo_afectado) > 0

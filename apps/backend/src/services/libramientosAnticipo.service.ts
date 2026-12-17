@@ -8,6 +8,7 @@ import { AppError } from '../utils/errors.js';
 import { formatLibramientoNumero, getAnioFromFecha, calcularNeto } from '../utils/libramiento.utils.js';
 import { formatAnticipoNumero } from '../utils/anticipo.utils.js';
 import { formatExpedienteNumero } from '../utils/expediente.utils.js';
+import { puedeLibrarPendiente } from '../utils/expedienteEstado.js';
 import type { LibramientoAnticipo } from '../entities/index.js';
 
 const createSchema = z.object({
@@ -35,7 +36,7 @@ function mapTransactionError(error: unknown): never {
       ANTICIPO_YA_LIBRADO: [409, 'El anticipo ya tiene un libramiento activo', 'ANTICIPO_YA_LIBRADO'],
       EXPEDIENTE_NOT_FOUND: [404, 'Expediente no encontrado', 'EXPEDIENTE_NOT_FOUND'],
       INVALID_CIRCUITO: [400, 'El expediente no es de cargo a rendir', 'INVALID_CIRCUITO'],
-      INVALID_EXPEDIENTE_STATE: [400, 'El expediente debe estar anticipado para librar', 'INVALID_EXPEDIENTE_STATE'],
+      INVALID_EXPEDIENTE_STATE: [400, 'El expediente no admite librar este anticipo', 'INVALID_EXPEDIENTE_STATE'],
       IMPORTE_EXCEEDS_ANTICIPO: [400, 'El importe supera el del anticipo', 'IMPORTE_EXCEEDS_ANTICIPO'],
       DUPLICATE_NUMERO: [409, 'Ya existe un libramiento de anticipo con ese número para la fecha', 'DUPLICATE_NUMERO'],
       LIBRAMIENTO_NOT_FOUND: [404, 'Libramiento de anticipo no encontrado', 'LIBRAMIENTO_NOT_FOUND'],
@@ -103,7 +104,8 @@ export async function getAnticiposDisponibles() {
      INNER JOIN expedientes e ON e.id = a.expediente_id
      WHERE a.deleted_at IS NULL AND a.anulada = false
        AND COALESCE(e.circuito, 'NORMAL') = 'CARGO_A_RENDIR'
-       AND e.deleted_at IS NULL AND e.anulado = false AND e.estado = 'AFECTADO'
+       AND e.deleted_at IS NULL AND e.anulado = false
+       AND e.estado IN ('AFECTADO', 'LIBRADO', 'PAGADO')
        AND NOT EXISTS (
          SELECT 1 FROM libramientos_anticipo l
          WHERE l.anticipo_id = a.id AND l.deleted_at IS NULL AND l.anulado = false
@@ -154,6 +156,9 @@ export async function getAnticipoParaLibramiento(anticipoId: number) {
   const expediente = await expedientesRepo.findById(anticipo.expediente_id);
   if (!expediente || expediente.circuito !== 'CARGO_A_RENDIR') {
     throw new AppError(400, 'El expediente no es de cargo a rendir', 'INVALID_CIRCUITO');
+  }
+  if (!puedeLibrarPendiente(expediente.estado, expediente.anulado)) {
+    throw new AppError(400, 'El expediente no admite librar este anticipo', 'INVALID_EXPEDIENTE_STATE');
   }
   if (await anticiposRepo.hasActiveLibramiento(anticipoId)) {
     throw new AppError(409, 'El anticipo ya tiene un libramiento activo', 'ANTICIPO_YA_LIBRADO');

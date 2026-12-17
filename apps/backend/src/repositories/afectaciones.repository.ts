@@ -329,9 +329,14 @@ async function applyCuentaSaldos(
         saldo_afectado: string;
         estado: string;
         deleted_at: Date | null;
+        tiene_hijos: boolean;
       }>(
         `SELECT saldo_inicial::text AS saldo_inicial, saldo_afectado::text AS saldo_afectado,
-                estado, deleted_at
+                estado, deleted_at,
+                EXISTS (
+                  SELECT 1 FROM cuentas h
+                  WHERE h.cuenta_padre_id = cuentas.id AND h.deleted_at IS NULL
+                ) AS tiene_hijos
          FROM cuentas WHERE id = $1 FOR UPDATE`,
         [cuentaId]
       );
@@ -341,6 +346,9 @@ async function applyCuentaSaldos(
       }
       if (cuenta.estado !== 'ACTIVA') {
         throw new Error(`CUENTA_INACTIVE:${cuentaId}`);
+      }
+      if (cuenta.tiene_hijos) {
+        throw new Error(`CUENTA_NO_IMPUTABLE:${cuentaId}`);
       }
       const disponible = parseFloat(cuenta.saldo_inicial) - parseFloat(cuenta.saldo_afectado);
       if (disponible < total - 0.001) {

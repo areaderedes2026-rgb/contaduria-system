@@ -14,6 +14,7 @@ router.get('/:id/historial', authorize('expedientes:read', 'expedientes:write'),
 router.get('/:id', authorize('expedientes:read', 'expedientes:write'), expedientesController.getById);
 router.post('/', authorize('expedientes:write'), expedientesController.create);
 router.put('/:id', authorize('expedientes:write'), expedientesController.update);
+router.post('/:id/ajuste-importe', authorize('expedientes:write'), expedientesController.ajustarImporte);
 router.delete('/:id', authorize('expedientes:write'), expedientesController.remove);
 router.post('/:id/anular', authorize('expedientes:write'), expedientesController.anular);
 router.post('/:id/archivar', authorize('expedientes:write'), expedientesController.archivar);

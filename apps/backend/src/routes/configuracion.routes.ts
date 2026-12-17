@@ -34,7 +34,14 @@ router.put(
 
 router.get(
   '/fondo-a-rendir',
-  authorize('configuracion:read', 'configuracion:write', 'afectaciones:read', 'afectaciones:write'),
+  authorize(
+    'configuracion:read',
+    'configuracion:write',
+    'afectaciones:read',
+    'afectaciones:write',
+    'cuentas:read',
+    'cuentas:write'
+  ),
   configuracionController.getFondoARendir
 );
 

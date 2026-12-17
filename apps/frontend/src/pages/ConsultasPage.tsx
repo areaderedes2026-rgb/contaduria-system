@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -50,6 +50,12 @@ import {
   TIPO_CUENTA_LABELS,
 } from '@/utils/format';
 import { MEDIO_PAGO_LABELS } from '@/services/pagos.service';
+import { HistorialFiltersBar } from '@/components/historial/HistorialFiltersBar';
+import {
+  EMPTY_HISTORIAL_FILTERS,
+  filterHistorial,
+  type HistorialFilterState,
+} from '@/utils/historialFilters';
 import type {
   ExpedienteTrazabilidad,
   EstadoExpediente,
@@ -235,10 +241,13 @@ function TrazabilidadTab() {
   const [data, setData] = useState<ExpedienteTrazabilidad | null>(null);
   const [loading, setLoading] = useState(false);
   const [autoDone, setAutoDone] = useState(false);
+  const [historialFilters, setHistorialFilters] =
+    useState<HistorialFilterState>(EMPTY_HISTORIAL_FILTERS);
 
   const loadByNumeroAnio = async (n: number, a: number) => {
     setError('');
     setData(null);
+    setHistorialFilters(EMPTY_HISTORIAL_FILTERS);
     setLoading(true);
     try {
       const result = await buscarExpedienteTrazabilidad(n, a);
@@ -253,6 +262,7 @@ function TrazabilidadTab() {
   const loadById = async (id: number) => {
     setError('');
     setData(null);
+    setHistorialFilters(EMPTY_HISTORIAL_FILTERS);
     setLoading(true);
     try {
       const result = await getExpedienteTrazabilidad(id);
@@ -327,6 +337,11 @@ function TrazabilidadTab() {
       ),
     },
   ];
+
+  const historialFiltrado = useMemo(
+    () => filterHistorial(data?.historial ?? [], historialFilters),
+    [data?.historial, historialFilters]
+  );
 
   return (
     <div className="space-y-4">
@@ -572,30 +587,52 @@ function TrazabilidadTab() {
 
           {data.historial.length > 0 && (
             <SpreadsheetSection title="Historial del expediente">
+              <HistorialFiltersBar
+                items={data.historial}
+                filters={historialFilters}
+                onChange={setHistorialFilters}
+                visibleCount={historialFiltrado.length}
+              />
               <div className="space-y-2 p-4">
-                {data.historial.map((h) => (
-                  <div
-                    key={h.id}
-                    className="flex flex-wrap gap-x-3 gap-y-1 border-b border-slate-200 pb-2 text-sm last:border-0"
-                  >
-                    <span className="font-medium text-primary-700">{h.accion}</span>
-                    {h.estado_anterior && h.estado_nuevo && (
-                      <span className="text-slate-500">
-                        {ESTADO_EXPEDIENTE_LABELS[h.estado_anterior] ?? h.estado_anterior} →{' '}
-                        {ESTADO_EXPEDIENTE_LABELS[h.estado_nuevo] ?? h.estado_nuevo}
+                {historialFiltrado.length === 0 ? (
+                  <p className="text-sm text-slate-500">Ningún registro coincide con el filtro</p>
+                ) : (
+                  historialFiltrado.map((h) => (
+                    <div
+                      key={h.id}
+                      className="flex flex-wrap gap-x-3 gap-y-1 border-b border-slate-200 pb-2 text-sm last:border-0"
+                    >
+                      <span className="font-medium text-primary-700">
+                        {h.accion === 'AJUSTE_IMPORTE'
+                          ? 'Ajuste de importe'
+                          : h.accion === 'MODIFICACION'
+                            ? 'Modificación'
+                            : h.accion === 'CREACION'
+                              ? 'Creación'
+                              : h.accion === 'ANULACION'
+                                ? 'Anulación'
+                                : h.accion === 'ARCHIVO'
+                                  ? 'Archivo'
+                                  : h.accion}
                       </span>
-                    )}
-                    {h.usuario_nombre && (
-                      <span className="text-slate-500">por {h.usuario_nombre}</span>
-                    )}
-                    <span className="text-slate-400">
-                      {new Date(h.created_at).toLocaleString('es-AR')}
-                    </span>
-                    {h.observacion && (
-                      <span className="w-full text-slate-600">{h.observacion}</span>
-                    )}
-                  </div>
-                ))}
+                      {h.estado_anterior && h.estado_nuevo && (
+                        <span className="text-slate-500">
+                          {ESTADO_EXPEDIENTE_LABELS[h.estado_anterior] ?? h.estado_anterior} →{' '}
+                          {ESTADO_EXPEDIENTE_LABELS[h.estado_nuevo] ?? h.estado_nuevo}
+                        </span>
+                      )}
+                      {h.usuario_nombre && (
+                        <span className="text-slate-500">por {h.usuario_nombre}</span>
+                      )}
+                      <span className="text-slate-400">
+                        {new Date(h.created_at).toLocaleString('es-AR')}
+                      </span>
+                      {h.observacion && (
+                        <span className="w-full text-slate-600">{h.observacion}</span>
+                      )}
+                    </div>
+                  ))
+                )}
               </div>
             </SpreadsheetSection>
           )}
@@ -1201,15 +1238,17 @@ function PresupuestoTab() {
     }
   };
 
-  const totales = data?.reduce(
-    (acc, c) => ({
-      inicial: acc.inicial + c.saldo_inicial,
-      afectado: acc.afectado + c.saldo_afectado,
-      disponible: acc.disponible + c.saldo_disponible,
-      pagado: acc.pagado + c.monto_pagado,
-    }),
-    { inicial: 0, afectado: 0, disponible: 0, pagado: 0 }
-  );
+  const totales = data
+    ?.filter((c) => c.es_hoja !== false)
+    .reduce(
+      (acc, c) => ({
+        inicial: acc.inicial + c.saldo_inicial,
+        afectado: acc.afectado + c.saldo_afectado,
+        disponible: acc.disponible + c.saldo_disponible,
+        pagado: acc.pagado + c.monto_pagado,
+      }),
+      { inicial: 0, afectado: 0, disponible: 0, pagado: 0 }
+    );
 
   const columns: SpreadsheetColumn<EjecucionCuenta>[] = [
     {
@@ -1242,7 +1281,14 @@ function PresupuestoTab() {
       header: 'Presupuesto',
       width: 'w-32',
       align: 'right',
-      render: (c) => <span className="tabular-nums">{formatCurrency(c.saldo_inicial)}</span>,
+      render: (c) => (
+        <span className="tabular-nums">
+          {formatCurrency(c.saldo_inicial)}
+          {c.es_hoja === false && (
+            <span className="ml-1 text-[10px] uppercase text-slate-400">suma</span>
+          )}
+        </span>
+      ),
     },
     {
       key: 'afectado',

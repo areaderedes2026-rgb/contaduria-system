@@ -71,6 +71,16 @@ export async function update(req: Request, res: Response): Promise<void> {
   res.json({ success: true, data: expediente });
 }
 
+export async function ajustarImporte(req: Request, res: Response): Promise<void> {
+  const expediente = await expedientesService.ajustarImporte(
+    Number(req.params.id),
+    req.body,
+    req.user!.userId,
+    getClientIp(req)
+  );
+  res.json({ success: true, data: expediente });
+}
+
 export async function remove(req: Request, res: Response): Promise<void> {
   await expedientesService.deleteExpediente(
     Number(req.params.id),

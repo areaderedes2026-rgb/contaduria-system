@@ -11,6 +11,7 @@ import {
   calcularNeto,
 } from '../utils/libramiento.utils.js';
 import { formatAfectacionNumero } from '../utils/afectacion.utils.js';
+import { puedeLibrarPendiente } from '../utils/expedienteEstado.js';
 import type { Libramiento } from '../entities/index.js';
 
 const detalleSchema = z.object({
@@ -71,7 +72,11 @@ function mapTransactionError(error: unknown): never {
       throw new AppError(404, 'Expediente no encontrado', 'EXPEDIENTE_NOT_FOUND');
     }
     if (error.message === 'INVALID_EXPEDIENTE_STATE') {
-      throw new AppError(400, 'El expediente debe estar en estado Afectado', 'INVALID_EXPEDIENTE_STATE');
+      throw new AppError(
+        400,
+        'El expediente no admite librar esta afectación (anulado, archivado o sin afectaciones pendientes)',
+        'INVALID_EXPEDIENTE_STATE'
+      );
     }
     if (error.message === 'IMPORTE_EXCEEDS_AFECTACION') {
       throw new AppError(400, 'El importe supera el total de la afectación', 'IMPORTE_EXCEEDS_AFECTACION');
@@ -90,7 +95,7 @@ const AFECTACION_DISPONIBLE_SQL = `
   WHERE a.deleted_at IS NULL AND a.anulada = false
     AND e.deleted_at IS NULL AND e.anulado = false
     AND COALESCE(e.circuito, 'NORMAL') = 'NORMAL'
-    AND e.estado = 'AFECTADO'
+    AND e.estado IN ('AFECTADO', 'LIBRADO', 'PAGADO')
     AND NOT EXISTS (
       SELECT 1 FROM libramientos l
       WHERE l.afectacion_id = a.id AND l.deleted_at IS NULL AND l.anulado = false
@@ -220,8 +225,12 @@ export async function getAfectacionParaLibramiento(afectacionId: number) {
   }
 
   const expediente = await expedientesRepo.findById(afectacion.expediente_id);
-  if (!expediente || expediente.estado !== 'AFECTADO' || expediente.anulado) {
-    throw new AppError(400, 'El expediente no está en estado Afectado', 'INVALID_EXPEDIENTE_STATE');
+  if (!expediente || expediente.anulado || !puedeLibrarPendiente(expediente.estado, expediente.anulado)) {
+    throw new AppError(
+      400,
+      'El expediente no admite librar esta afectación',
+      'INVALID_EXPEDIENTE_STATE'
+    );
   }
 
   if (await libramientosRepo.hasActiveLibramiento(afectacionId)) {

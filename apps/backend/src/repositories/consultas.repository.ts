@@ -3,6 +3,8 @@ import { formatExpedienteNumero } from '../utils/expediente.utils.js';
 import { formatAfectacionNumero, AFECTACION_NUMERO_SQL } from '../utils/afectacion.utils.js';
 import { formatLibramientoNumero, LIBRAMIENTO_NUMERO_SQL } from '../utils/libramiento.utils.js';
 import { formatPagoNumero } from '../utils/pago.utils.js';
+import { findLeafIdsInSubtree } from './cuentas.repository.js';
+import { buildSaldosAgregados } from '../utils/cuenta.utils.js';
 
 const EXPEDIENTE_NUMERO_SQL = `CONCAT(e.numero, '/', e.anio)`;
 const PAGO_NUMERO_SQL = `CONCAT(p.numero, '/', p.anio)`;
@@ -304,7 +306,8 @@ export async function getMovimientosPorCuenta(
   fechaDesde?: string,
   fechaHasta?: string
 ): Promise<MovimientoCuenta[]> {
-  const values: unknown[] = [cuentaId];
+  const leafIds = await findLeafIdsInSubtree(cuentaId);
+  const values: unknown[] = [leafIds];
   let dateFilterA = '';
   let dateFilterL = '';
 
@@ -339,7 +342,7 @@ export async function getMovimientosPorCuenta(
      FROM afectacion_detalle ad
      INNER JOIN afectaciones a ON a.id = ad.afectacion_id AND a.deleted_at IS NULL
      INNER JOIN expedientes e ON e.id = a.expediente_id
-     WHERE ad.cuenta_id = $1 ${dateFilterA}
+     WHERE ad.cuenta_id = ANY($1::int[]) ${dateFilterA}
 
      UNION ALL
 
@@ -351,7 +354,7 @@ export async function getMovimientosPorCuenta(
      FROM libramiento_detalle ld
      INNER JOIN libramientos l ON l.id = ld.libramiento_id AND l.deleted_at IS NULL
      INNER JOIN expedientes e ON e.id = l.expediente_id
-     WHERE ld.cuenta_id = $1 ${dateFilterL}
+     WHERE ld.cuenta_id = ANY($1::int[]) ${dateFilterL}
 
      ORDER BY fecha DESC`,
     values
@@ -615,6 +618,7 @@ export interface EjecucionCuenta {
   saldo_disponible: number;
   monto_pagado: number;
   porcentaje_ejecutado: number;
+  es_hoja: boolean;
 }
 
 export async function getEjecucionPresupuestaria(anio?: number): Promise<EjecucionCuenta[]> {
@@ -630,13 +634,13 @@ export async function getEjecucionPresupuestaria(anio?: number): Promise<Ejecuci
     codigo: string;
     descripcion: string;
     tipo: string;
+    cuenta_padre_id: number | null;
     saldo_inicial: string;
     saldo_afectado: string;
-    saldo_disponible: string;
     monto_pagado: string;
   }>(
-    `SELECT c.id, c.codigo, c.descripcion, c.tipo,
-            c.saldo_inicial::text, c.saldo_afectado::text, c.saldo_disponible::text,
+    `SELECT c.id, c.codigo, c.descripcion, c.tipo, c.cuenta_padre_id,
+            c.saldo_inicial::text, c.saldo_afectado::text,
             COALESCE(pag.monto, 0)::text AS monto_pagado
      FROM cuentas c
      LEFT JOIN (
@@ -652,9 +656,19 @@ export async function getEjecucionPresupuestaria(anio?: number): Promise<Ejecuci
     values
   );
 
+  const nodos = result.rows.map((r) => ({
+    id: r.id,
+    cuenta_padre_id: r.cuenta_padre_id,
+    saldo_inicial: parseFloat(r.saldo_inicial),
+    saldo_afectado: parseFloat(r.saldo_afectado),
+    monto_pagado: parseFloat(r.monto_pagado),
+  }));
+  const agregados = buildSaldosAgregados(nodos);
+
   return result.rows.map((r) => {
-    const saldoInicial = parseFloat(r.saldo_inicial);
-    const montoPagado = parseFloat(r.monto_pagado);
+    const agg = agregados.get(r.id);
+    const saldoInicial = agg?.saldo_inicial ?? parseFloat(r.saldo_inicial);
+    const montoPagado = agg?.monto_pagado ?? parseFloat(r.monto_pagado);
     const porcentaje = saldoInicial > 0 ? (montoPagado / saldoInicial) * 100 : 0;
     return {
       id: r.id,
@@ -662,10 +676,11 @@ export async function getEjecucionPresupuestaria(anio?: number): Promise<Ejecuci
       descripcion: r.descripcion,
       tipo: r.tipo,
       saldo_inicial: saldoInicial,
-      saldo_afectado: parseFloat(r.saldo_afectado),
-      saldo_disponible: parseFloat(r.saldo_disponible),
+      saldo_afectado: agg?.saldo_afectado ?? parseFloat(r.saldo_afectado),
+      saldo_disponible: agg?.saldo_disponible ?? 0,
       monto_pagado: montoPagado,
       porcentaje_ejecutado: Math.round(porcentaje * 100) / 100,
+      es_hoja: agg?.es_hoja ?? true,
     };
   });
 }

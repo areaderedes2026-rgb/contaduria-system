@@ -62,6 +62,8 @@ export interface Cuenta {
   saldo_inicial: number;
   saldo_afectado: number;
   saldo_disponible: number;
+  es_hoja: boolean;
+  hijos_count: number;
   estado: EstadoCuenta;
   created_at: string;
   updated_at: string;
@@ -652,6 +654,7 @@ export interface EjecucionCuenta {
   saldo_disponible: number;
   monto_pagado: number;
   porcentaje_ejecutado: number;
+  es_hoja: boolean;
 }
 
 export interface ConsultasResumen {

@@ -3,6 +3,10 @@ import type { Pago } from '../entities/index.js';
 import { formatPagoNumero } from '../utils/pago.utils.js';
 import { formatLibramientoNumero } from '../utils/libramiento.utils.js';
 import { allocateYearlyNumero, bumpYearlyNumero } from '../utils/numeracion.js';
+import {
+  applyEstadoExpedienteDerivado,
+  puedeRegistrarPago,
+} from '../utils/expedienteEstado.js';
 
 interface PagoRow {
   id: number;
@@ -259,7 +263,8 @@ export async function findLibramientosPendientes(): Promise<LibramientoPendiente
      INNER JOIN expedientes e ON e.id = l.expediente_id
      INNER JOIN afectaciones a ON a.id = l.afectacion_id
      WHERE l.deleted_at IS NULL AND l.anulado = false AND l.pagado = false
-       AND e.deleted_at IS NULL AND e.anulado = false AND e.estado = 'LIBRADO'
+       AND e.deleted_at IS NULL AND e.anulado = false
+       AND e.estado IN ('AFECTADO', 'LIBRADO', 'PAGADO')
        AND COALESCE(e.circuito, 'NORMAL') = 'NORMAL'
      ORDER BY l.fecha DESC, l.numero DESC`
   );
@@ -348,7 +353,9 @@ export async function create(data: CreatePagoData): Promise<number> {
     );
     const expediente = expResult.rows[0];
     if (!expediente || expediente.anulado) throw new Error('EXPEDIENTE_NOT_FOUND');
-    if (expediente.estado !== 'LIBRADO') throw new Error('INVALID_EXPEDIENTE_STATE');
+    if (!puedeRegistrarPago(expediente.estado, expediente.anulado)) {
+      throw new Error('INVALID_EXPEDIENTE_STATE');
+    }
 
     const neto = parseFloat(libramiento.neto);
     const montoPagadoActual = parseFloat(libramiento.monto_pagado);
@@ -406,17 +413,19 @@ export async function create(data: CreatePagoData): Promise<number> {
     );
 
     if (fullyPaid) {
-      await client.query(
-        `UPDATE expedientes SET estado = 'PAGADO', usuario_modificacion_id = $1, updated_at = NOW()
-         WHERE id = $2`,
-        [data.usuario_registro_id, data.expediente_id]
+      const transicion = await applyEstadoExpedienteDerivado(
+        client,
+        data.expediente_id,
+        data.usuario_registro_id
       );
 
       await client.query(
         `INSERT INTO expediente_historial (expediente_id, accion, estado_anterior, estado_nuevo, observacion, usuario_id)
-         VALUES ($1, 'PAGO', 'LIBRADO', 'PAGADO', $2, $3)`,
+         VALUES ($1, 'PAGO', $2, $3, $4, $5)`,
         [
           data.expediente_id,
+          transicion.anterior,
+          transicion.nuevo,
           `Pago ${pagoLabel} — Libramiento ${libLabel} — ${monto.toFixed(2)} (total)`,
           data.usuario_registro_id,
         ]
@@ -507,37 +516,16 @@ export async function anular(id: number, motivo: string, usuarioId: number): Pro
       [nuevoMontoPagado, fullyPaid, ultimaFecha, usuarioId, pago.libramiento_id]
     );
 
-    if (estabaPagado && !fullyPaid) {
-      const otrosPagados = await client.query<{ total: string }>(
-        `SELECT COUNT(*)::text AS total FROM libramientos
-         WHERE expediente_id = $1 AND deleted_at IS NULL AND anulado = false AND pagado = true`,
-        [pago.expediente_id]
-      );
+    const transicion = await applyEstadoExpedienteDerivado(client, pago.expediente_id, usuarioId);
+    const observacion = estabaPagado && !fullyPaid
+      ? `Anulación pago ${formatPagoNumero(pago.numero, pago.anio)}`
+      : `Anulación pago parcial ${formatPagoNumero(pago.numero, pago.anio)} — monto ${parseFloat(pago.monto).toFixed(2)}`;
 
-      if (parseInt(otrosPagados.rows[0]?.total ?? '0', 10) === 0) {
-        await client.query(
-          `UPDATE expedientes SET estado = 'LIBRADO', usuario_modificacion_id = $1, updated_at = NOW()
-           WHERE id = $2 AND estado = 'PAGADO'`,
-          [usuarioId, pago.expediente_id]
-        );
-
-        await client.query(
-          `INSERT INTO expediente_historial (expediente_id, accion, estado_anterior, estado_nuevo, observacion, usuario_id)
-           VALUES ($1, 'ANULACION_PAGO', 'PAGADO', 'LIBRADO', $2, $3)`,
-          [pago.expediente_id, `Anulación pago ${formatPagoNumero(pago.numero, pago.anio)}`, usuarioId]
-        );
-      }
-    } else if (!estabaPagado) {
-      await client.query(
-        `INSERT INTO expediente_historial (expediente_id, accion, estado_anterior, estado_nuevo, observacion, usuario_id)
-         VALUES ($1, 'ANULACION_PAGO', 'LIBRADO', 'LIBRADO', $2, $3)`,
-        [
-          pago.expediente_id,
-          `Anulación pago parcial ${formatPagoNumero(pago.numero, pago.anio)} — monto ${parseFloat(pago.monto).toFixed(2)}`,
-          usuarioId,
-        ]
-      );
-    }
+    await client.query(
+      `INSERT INTO expediente_historial (expediente_id, accion, estado_anterior, estado_nuevo, observacion, usuario_id)
+       VALUES ($1, 'ANULACION_PAGO', $2, $3, $4, $5)`,
+      [pago.expediente_id, transicion.anterior, transicion.nuevo, observacion, usuarioId]
+    );
   });
 }
 
@@ -553,7 +541,8 @@ export async function getResumenTotales() {
        FROM libramientos l
        INNER JOIN expedientes e ON e.id = l.expediente_id
        WHERE l.deleted_at IS NULL AND l.anulado = false AND l.pagado = false
-         AND e.deleted_at IS NULL AND e.anulado = false AND e.estado = 'LIBRADO'`
+         AND e.deleted_at IS NULL AND e.anulado = false
+         AND e.estado IN ('AFECTADO', 'LIBRADO', 'PAGADO')`
     ),
   ]);
 

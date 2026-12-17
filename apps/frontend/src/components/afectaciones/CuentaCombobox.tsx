@@ -41,7 +41,7 @@ export function CuentaCombobox({
   disabled,
   excludeIds = [],
   variant = 'default',
-  placeholder = 'Buscar cuenta por código o descripción...',
+  placeholder = 'Buscar cuenta final (sin subcuentas)...',
   autoFocus = false,
   autoFocusKey,
 }: CuentaComboboxProps) {

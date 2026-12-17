@@ -78,9 +78,10 @@ export interface CreateExpedienteParams {
 }
 
 export interface UpdateExpedienteParams {
+  numero?: number;
+  anio?: number;
   proveedorId?: number;
   proveedorIds?: number[];
-  importe?: number;
   detalle?: string;
   fechaIngreso?: string;
   circuito?: CircuitoExpediente;
@@ -151,6 +152,17 @@ export async function createExpediente(data: CreateExpedienteParams) {
 export async function updateExpediente(id: number, data: UpdateExpedienteParams) {
   const res = await apiRequest<ApiResponse<ExpedienteRaw>>(`/expedientes/${id}`, {
     method: 'PUT',
+    body: JSON.stringify(data),
+  });
+  return mapExpediente(res.data);
+}
+
+export async function ajustarImporteExpediente(
+  id: number,
+  data: { importe: number; motivo: string }
+) {
+  const res = await apiRequest<ApiResponse<ExpedienteRaw>>(`/expedientes/${id}/ajuste-importe`, {
+    method: 'POST',
     body: JSON.stringify(data),
   });
   return mapExpediente(res.data);
